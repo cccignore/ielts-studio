@@ -1,0 +1,18 @@
+// swift-tools-version: 6.2
+import PackageDescription
+
+let package = Package(
+    name: "IELTSStudio",
+    platforms: [.macOS("26.0")],
+    products: [
+        .executable(name: "IELTSStudio", targets: ["IELTSStudio"])
+    ],
+    targets: [
+        .executableTarget(
+            name: "IELTSStudio",
+            path: "Sources/IELTSStudio",
+            swiftSettings: [.swiftLanguageMode(.v5)],
+            linkerSettings: [.linkedLibrary("sqlite3")]
+        )
+    ]
+)

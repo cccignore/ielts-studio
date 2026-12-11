@@ -1,0 +1,251 @@
+import SwiftUI
+
+struct SyncView: View {
+    @Environment(AppModel.self) private var app
+    @State private var events: [SyncEvent] = []
+    @State private var fileLog: [String] = []
+
+    var body: some View {
+        let s = app.sync.status
+        let lr = (s.units["listening"] ?? 0) + (s.units["reading"] ?? 0)
+        let all = lr + (s.units["writing"] ?? 0)
+        ScrollView {
+            VStack(alignment: .leading, spacing: Metrics.sectionGap) {
+                PageHeader(title: "题库同步", subtitle: subtitle(s), symbol: "arrow.down.circle", tint: .indigo) {
+                    GlassEffectContainer(spacing: 10) {
+                        HStack(spacing: 10) {
+                            Button { app.sync.run(["catalog"]) } label: { Label("只更新目录", systemImage: "list.bullet") }
+                                .buttonStyle(.glass)
+                            Button { app.sync.run(["sync"]) } label: {
+                                Label(app.sync.isRunning ? "同步中…" : "立即同步", systemImage: "arrow.triangle.2.circlepath")
+                                    .symbolEffect(.rotate, options: .repeating, isActive: app.sync.isRunning)
+                            }
+                            .buttonStyle(.glassProminent)
+                        }
+                    }
+                    .disabled(app.sync.isRunning || s.runningSince != nil)
+                    .controlSize(.large)
+                }
+
+                if s.authError != nil {
+                    GlassCard(tint: .orange) {
+                        Label("登录已失效（\(s.authError ?? "")）。请打开九分学长客户端重新登录，然后点「立即同步」。", systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                    }
+                }
+                if let e = app.sync.lastError {
+                    GlassCard(tint: .red) { Label(e, systemImage: "xmark.octagon").foregroundStyle(.red) }
+                }
+
+                HStack(spacing: 14) {
+                    tile("题目", "\(s.content)", "/ \(all)", value: Double(s.content), total: Double(all), color: .indigo)
+                    tile("答案", "\(s.answers)", "/ \(lr)", value: Double(s.answers), total: Double(lr), color: .correct)
+                    tile("今日取答案", "\(s.answersToday)", "/ 100", value: Double(s.answersToday), total: 100, color: .orange)
+                }
+
+                GlassCard {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("同步节奏", systemImage: "calendar.badge.clock").font(.headline)
+                        Text("每天 06:30 自动检查目录、专辑和热榜，拉取新题，并轮换复核 25 篇已有题目；每月 1–7 日 18:30 再检查一次，赶上阅读月度换题。")
+                        Text("答案靠交空白答卷获取，每天最多 100 篇，每次间隔 5–10 秒。只有新题或题目内容变化时才重新获取。")
+                    }
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                }
+
+                HStack(alignment: .top, spacing: 16) {
+                    GlassCard {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("题库动态").font(.headline)
+                            if events.isEmpty { Text("暂无").foregroundStyle(.secondary) }
+                            ForEach(events) { e in
+                                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                    Image(systemName: icon(e.kind)).foregroundStyle(color(e.kind)).frame(width: 18)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(label(e)).font(.callout).lineLimit(2)
+                                        Text(e.at).font(.caption2).foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    GlassCard {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("同步日志").font(.headline)
+                            ScrollView {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    ForEach(Array((fileLog + app.sync.log).suffix(120).enumerated()), id: \.offset) { _, l in
+                                        Text(l).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                    }
+                                }
+                                .textSelection(.enabled)
+                            }
+                            .defaultScrollAnchor(.bottom)
+                            .frame(height: 320)
+                        }
+                    }
+                }
+            }
+            .pageContent()
+        }
+        .scrollEdgeEffectStyle(.soft, for: .top)
+        .pageChrome("题库同步", tint: .indigo)
+        .task(id: "\(app.bankRevision)-\(app.sync.isRunning)") {
+            events = app.bank.events(limit: 40, kinds: ["new_unit", "album_changed", "content_changed", "unit_removed", "keyword_index_changed"])
+            fileLog = app.sync.tailLogFile(lines: 60)
+        }
+    }
+
+    private func subtitle(_ s: BankStatus) -> String {
+        if app.sync.isRunning || s.runningSince != nil { return "正在同步（开始于 \(s.runningSince ?? "刚才")）" }
+        if let t = s.lastRunAt { return "上次同步 \(t) · \(s.lastRunStatus == "ok" ? "成功" : (s.lastRunStatus ?? ""))" }
+        return "还没有同步过"
+    }
+
+    private func tile(_ title: String, _ value: String, _ suffix: String, value v: Double, total: Double, color: Color) -> some View {
+        GlassCard(tint: color) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(title).font(.callout).foregroundStyle(color)
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text(value).font(.system(size: 30, weight: .bold, design: .rounded)).contentTransition(.numericText())
+                    Text(suffix).foregroundStyle(.secondary)
+                }
+                ProgressView(value: min(v, max(total, 1)), total: max(total, 1)).tint(color)
+            }
+        }
+    }
+
+    private func icon(_ k: String) -> String {
+        switch k {
+        case "new_unit": return "sparkles"
+        case "album_changed": return "square.stack.3d.up"
+        case "content_changed": return "pencil.line"
+        case "unit_removed": return "minus.circle"
+        default: return "info.circle"
+        }
+    }
+
+    private func color(_ k: String) -> Color {
+        switch k {
+        case "new_unit": return .orange
+        case "album_changed": return .indigo
+        case "content_changed": return .teal
+        case "unit_removed": return .red
+        default: return .secondary
+        }
+    }
+
+    private func label(_ e: SyncEvent) -> String {
+        switch e.kind {
+        case "new_unit": return "新题入库：\(e.detail ?? "")"
+        case "album_changed": return "专辑更新：\(e.detail ?? "")"
+        case "content_changed": return "题目内容有修改（\(e.detail ?? "")）"
+        case "unit_removed": return "题目下线"
+        case "keyword_index_changed": return "题库索引更新，加大当天复核量"
+        default: return e.kind
+        }
+    }
+}
+
+struct SettingsView: View {
+    @Environment(AppModel.self) private var app
+    @AppStorage("examDate") private var examDate: Double = Date().addingTimeInterval(60 * 86400).timeIntervalSince1970
+    @AppStorage("dailyListening") private var dailyListening = 2
+    @AppStorage("dailyReading") private var dailyReading = 2
+    @AppStorage("passageFontSize") private var fontSize: Double = 17
+    @AppStorage("examStyle") private var examStyle = "cd"
+    @AppStorage("listeningStrict") private var strict = true
+    @AppStorage("cdFullScreen") private var fullScreen = false
+    @AppStorage("candidateID") private var candidateID = "0000 0000 0000"
+    @AppStorage("cdTextSize") private var textSize = "m"
+    @AppStorage("cdTheme") private var theme = "bw"
+    @AppStorage("claudeCommand") private var claudeCommand = ""
+    @AppStorage("claudeModel") private var claudeModel = "sonnet"
+    @AppStorage("claudeEffort") private var claudeEffort = "low"
+    @State private var claudeStatus: ClaudeCLI.Status?
+    @State private var backups: [Backup.Item] = []
+    @State private var backupMessage: String?
+    @State private var backingUp = false
+
+    var body: some View {
+        Form {
+            Section("考试") {
+                DatePicker("考试日期", selection: Binding(get: { Date(timeIntervalSince1970: examDate) },
+                                                       set: { examDate = $0.timeIntervalSince1970 }), displayedComponents: .date)
+            }
+            Section("每日计划") {
+                Stepper("听力 \(dailyListening) 篇", value: $dailyListening, in: 0...8)
+                Stepper("阅读 \(dailyReading) 篇", value: $dailyReading, in: 0...6)
+            }
+            Section("机考") {
+                Picker("单篇练习的做题界面", selection: $examStyle) {
+                    Text("机考仿真").tag("cd")
+                    Text("经典（玻璃风格）").tag("classic")
+                }
+                Toggle("听力严格模式：录音只放一遍，不能暂停", isOn: $strict)
+                Toggle("开考时进入全屏", isOn: $fullScreen)
+                TextField("考生号（显示在顶栏）", text: $candidateID)
+                Picker("机考字号", selection: $textSize) {
+                    Text("标准").tag("m"); Text("大").tag("l"); Text("特大").tag("xl")
+                }
+                Picker("机考配色", selection: $theme) {
+                    Text("白底黑字").tag("bw"); Text("黑底白字").tag("wb"); Text("黑底黄字").tag("yb")
+                }
+            }
+            Section("Claude 复盘侧边栏") {
+                TextField("CLI 命令", text: $claudeCommand, prompt: Text(ClaudeCLI.defaultCommand))
+                Picker("模型", selection: $claudeModel) {
+                    Text("Sonnet").tag("sonnet"); Text("Opus").tag("opus"); Text("Haiku").tag("haiku")
+                }
+                Picker("思考强度", selection: $claudeEffort) {
+                    Text("低（快、省额度）").tag("low"); Text("中").tag("medium"); Text("高").tag("high")
+                }
+                HStack {
+                    Text(claudeStatus?.detail ?? "未检查").foregroundStyle(claudeStatus?.loggedIn == true ? Color.correct : .secondary)
+                    Spacer()
+                    Button("检查") { Task { claudeStatus = await ClaudeCLI.status() } }
+                }
+                Text("用本机 Claude CLI 的无头模式回答，不开工具、不加载 MCP 和全局 CLAUDE.md，走 CLI 账号的额度。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("学习记录备份") {
+                LabeledContent("位置", value: Backup.usesICloud ? "iCloud 云盘 › IELTS Studio 备份" : "文稿 › IELTS Studio 备份")
+                LabeledContent("最近一次", value: Backup.lastAt?.formatted(.dateTime.month().day().hour().minute()) ?? "还没有")
+                LabeledContent("已保留", value: "\(backups.count) 份（最多 \(Backup.keep) 份）")
+                HStack {
+                    Button(backingUp ? "备份中…" : "立即备份") {
+                        backingUp = true
+                        Backup.run { r in
+                            backingUp = false
+                            switch r {
+                            case .success: backupMessage = "已备份"
+                            case .failure(let e): backupMessage = "备份失败：\(e.localizedDescription)"
+                            }
+                            backups = Backup.items()
+                        }
+                    }
+                    .disabled(backingUp)
+                    Button("在 Finder 中显示") {
+                        try? FileManager.default.createDirectory(at: Backup.folder, withIntermediateDirectories: true)
+                        NSWorkspace.shared.open(Backup.folder)
+                    }
+                    if let backupMessage { Text(backupMessage).foregroundStyle(.secondary) }
+                }
+                Text("做题记录、错题、单词本、笔记、作文和批改都在一个数据库里。每天第一次打开 App 时自动备份，保留最近 \(Backup.keep) 份。恢复：退出 App，删掉数据文件夹里的 study.db、study.db-wal、study.db-shm，再把要恢复的备份改名为 study.db 放进去。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .task { backups = Backup.items() }
+            Section("经典界面") {
+                Slider(value: $fontSize, in: 13...26, step: 1) { Text("阅读原文字号 \(Int(fontSize))") }
+            }
+            Section("数据") {
+                LabeledContent("数据文件夹", value: Paths.dataDir.path)
+                Button("在 Finder 中显示") { NSWorkspace.shared.open(Paths.dataDir) }
+                LabeledContent("同步引擎", value: app.sync.scriptInstalled ? "已安装" : "未安装")
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: 520, height: 720)
+    }
+}

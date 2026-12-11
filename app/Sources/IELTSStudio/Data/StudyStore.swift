@@ -1,0 +1,484 @@
+import Foundation
+
+struct AttemptRecord: Identifiable, Hashable {
+    var id: String
+    var unitId: String
+    var channel: String
+    var title: String
+    var startedAt: Date
+    var duration: Int
+    var correct: Int
+    var total: Int
+    var accuracy: Double { total == 0 ? 0 : Double(correct) / Double(total) }
+}
+
+struct UnitProgress: Hashable {
+    var attempts: Int
+    var best: Double
+    var last: Double
+    var lastAt: Date
+}
+
+struct ReviewCard: Identifiable, Hashable {
+    var key: String          // unitId#qNumber
+    var unitId: String
+    var qNumber: String
+    var channel: String
+    var typeKey: String
+    var typeName: String
+    var title: String
+    var due: Date
+    var interval: Double     // 天
+    var ease: Double
+    var reps: Int
+    var lapses: Int
+    var lastAnswer: String?
+    var mastered: Bool
+    var id: String { key }
+}
+
+struct TypeStat: Identifiable, Hashable {
+    var typeKey: String
+    var typeName: String
+    var channel: String
+    var correct: Int
+    var total: Int
+    var id: String { channel + typeKey }
+    var accuracy: Double { total == 0 ? 0 : Double(correct) / Double(total) }
+}
+
+struct DayStat: Identifiable, Hashable {
+    var day: Date
+    var minutes: Double
+    var questions: Int
+    var correct: Int
+    var id: Date { day }
+}
+
+struct MockRecord: Identifiable, Hashable {
+    var id: String
+    var kind: String          // listening / reading / writing
+    var unitIds: [String]
+    var startedAt: Date
+    var finishedAt: Date
+    var correct: Int
+    var total: Int
+    var band: Double
+}
+
+struct CauseStat: Identifiable, Hashable {
+    var cause: String
+    var channel: String
+    var count: Int
+    var id: String { cause + channel }
+}
+
+struct SpellCard: Identifiable, Hashable {
+    var key: String
+    var unitId: String
+    var qNumber: String
+    var word: String
+    var due: Date
+    var interval: Double
+    var reps: Int
+    var lapses: Int
+    var id: String { key }
+}
+
+/// 做错的原因，复盘时手动标注
+enum WrongCause: String, CaseIterable, Identifiable {
+    case locate = "没定位到/没听到"
+    case paraphrase = "同义替换没认出"
+    case spelling = "拼写/单复数"
+    case meaning = "理解偏差"
+    case time = "时间不够"
+    case careless = "粗心"
+    var id: String { rawValue }
+    var symbol: String {
+        switch self {
+        case .locate: return "scope"
+        case .paraphrase: return "arrow.left.arrow.right"
+        case .spelling: return "character.cursor.ibeam"
+        case .meaning: return "brain"
+        case .time: return "hourglass"
+        case .careless: return "exclamationmark.bubble"
+        }
+    }
+}
+
+/// 学习记录（与题库分开存放，题库重建不影响学习数据）
+final class StudyStore {
+    let db: SQLiteDB?
+
+    init() {
+        Paths.ensure()
+        db = try? SQLiteDB(path: Paths.studyDB.path)
+        _ = try? db?.executeScript("""
+        PRAGMA journal_mode=WAL;
+        CREATE TABLE IF NOT EXISTS attempts(
+          id TEXT PRIMARY KEY, unit_id TEXT, channel TEXT, title TEXT, started_at REAL, finished_at REAL,
+          duration INTEGER, correct INTEGER, total INTEGER);
+        CREATE TABLE IF NOT EXISTS responses(
+          attempt_id TEXT, unit_id TEXT, q_number TEXT, user_answer TEXT, right_answer TEXT,
+          correct INTEGER, type_key TEXT, type_name TEXT, channel TEXT, at REAL,
+          PRIMARY KEY(attempt_id, q_number));
+        CREATE TABLE IF NOT EXISTS cards(
+          key TEXT PRIMARY KEY, unit_id TEXT, q_number TEXT, channel TEXT, type_key TEXT, type_name TEXT,
+          title TEXT, due REAL, interval REAL, ease REAL, reps INTEGER, lapses INTEGER,
+          last_answer TEXT, mastered INTEGER DEFAULT 0, created_at REAL);
+        CREATE TABLE IF NOT EXISTS review_log(
+          id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT, at REAL, correct INTEGER, answer TEXT);
+        CREATE TABLE IF NOT EXISTS drafts(
+          unit_id TEXT PRIMARY KEY, text TEXT, words INTEGER, seconds INTEGER, updated_at REAL, done INTEGER DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS disputes(
+          unit_id TEXT, q_number TEXT, at REAL, note TEXT);
+        CREATE INDEX IF NOT EXISTS responses_unit ON responses(unit_id);
+        CREATE INDEX IF NOT EXISTS cards_due ON cards(due);
+        CREATE TABLE IF NOT EXISTS mocks(
+          id TEXT PRIMARY KEY, kind TEXT, unit_ids TEXT, started_at REAL, finished_at REAL,
+          correct INTEGER, total INTEGER, band REAL);
+        CREATE TABLE IF NOT EXISTS causes(
+          unit_id TEXT, q_number TEXT, cause TEXT, channel TEXT, at REAL, PRIMARY KEY(unit_id, q_number));
+        CREATE TABLE IF NOT EXISTS dictation(
+          unit_id TEXT, sentence_index INTEGER, score REAL, at REAL, PRIMARY KEY(unit_id, sentence_index));
+        CREATE TABLE IF NOT EXISTS spell_cards(
+          key TEXT PRIMARY KEY, unit_id TEXT, q_number TEXT, word TEXT, due REAL, interval REAL,
+          reps INTEGER DEFAULT 0, lapses INTEGER DEFAULT 0, created_at REAL);
+        CREATE TABLE IF NOT EXISTS spell_log(
+          id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT, at REAL, correct INTEGER, answer TEXT);
+        CREATE TABLE IF NOT EXISTS vocab(
+          key TEXT PRIMARY KEY, word TEXT, phonetic TEXT, brief TEXT, definition TEXT, note TEXT DEFAULT '',
+          due REAL, interval REAL DEFAULT 0, reps INTEGER DEFAULT 0, lapses INTEGER DEFAULT 0,
+          mastered INTEGER DEFAULT 0, created_at REAL, updated_at REAL);
+        CREATE INDEX IF NOT EXISTS vocab_due ON vocab(due);
+        CREATE TABLE IF NOT EXISTS vocab_sources(
+          id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT, form TEXT, unit_id TEXT DEFAULT '', channel TEXT DEFAULT '',
+          title TEXT DEFAULT '', part TEXT DEFAULT '', q_number TEXT DEFAULT '', sentence_index INTEGER DEFAULT -1,
+          sentence TEXT DEFAULT '', kind TEXT, audio_start REAL, audio_end REAL, at REAL,
+          UNIQUE(key, unit_id, sentence_index, q_number, kind));
+        CREATE INDEX IF NOT EXISTS vocab_sources_key ON vocab_sources(key);
+        CREATE TABLE IF NOT EXISTS claude_chats(
+          id INTEGER PRIMARY KEY AUTOINCREMENT, unit_id TEXT, session_id TEXT, role TEXT, text TEXT, at REAL);
+        CREATE INDEX IF NOT EXISTS claude_chats_unit ON claude_chats(unit_id);
+        CREATE TABLE IF NOT EXISTS vocab_log(
+          id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT, at REAL, mode TEXT, grade INTEGER, answer TEXT);
+        CREATE TABLE IF NOT EXISTS writing_reviews(
+          id INTEGER PRIMARY KEY AUTOINCREMENT, unit_id TEXT, task INTEGER, essay TEXT, words INTEGER, model TEXT,
+          c1 REAL, cc REAL, lr REAL, gra REAL, overall REAL, report TEXT, at REAL);
+        CREATE INDEX IF NOT EXISTS writing_reviews_unit ON writing_reviews(unit_id);
+        CREATE TABLE IF NOT EXISTS question_notes(
+          unit_id TEXT, q_number TEXT, text TEXT, updated_at REAL, PRIMARY KEY(unit_id, q_number));
+        """)
+    }
+
+    // MARK: 模考
+
+    func saveMock(_ m: MockRecord) {
+        _ = try? db?.execute("INSERT OR REPLACE INTO mocks VALUES(?,?,?,?,?,?,?,?)",
+                             [m.id, m.kind, m.unitIds.joined(separator: ","), m.startedAt.timeIntervalSince1970,
+                              m.finishedAt.timeIntervalSince1970, m.correct, m.total, m.band])
+    }
+
+    func mocks() -> [MockRecord] {
+        guard let rows = try? db?.query("SELECT * FROM mocks ORDER BY finished_at DESC") else { return [] }
+        return rows.map(mock)
+    }
+
+    private func mock(_ r: SQLiteDB.Row) -> MockRecord {
+        let ids: [String] = (r.string("unit_ids") ?? "").split(separator: ",").map(String.init)
+        let started = Date(timeIntervalSince1970: r.double("started_at") ?? 0)
+        let finished = Date(timeIntervalSince1970: r.double("finished_at") ?? 0)
+        return MockRecord(id: r.string("id") ?? "", kind: r.string("kind") ?? "", unitIds: ids,
+                          startedAt: started, finishedAt: finished,
+                          correct: r.int("correct") ?? 0, total: r.int("total") ?? 0, band: r.double("band") ?? 0)
+    }
+
+    // MARK: 错因
+
+    func setCause(unitId: String, qNumber: String, channel: String, cause: String?) {
+        if let cause {
+            _ = try? db?.execute("INSERT OR REPLACE INTO causes VALUES(?,?,?,?,?)",
+                                 [unitId, qNumber, cause, channel, Date().timeIntervalSince1970])
+        } else {
+            _ = try? db?.execute("DELETE FROM causes WHERE unit_id=? AND q_number=?", [unitId, qNumber])
+        }
+    }
+
+    func causes(unitId: String) -> [String: String] {
+        guard let rows = try? db?.query("SELECT q_number, cause FROM causes WHERE unit_id=?", [unitId]) else { return [:] }
+        var out: [String: String] = [:]
+        for r in rows { if let q = r.string("q_number") { out[q] = r.string("cause") } }
+        return out
+    }
+
+    func allCauses() -> [String: String] {
+        guard let rows = try? db?.query("SELECT unit_id, q_number, cause FROM causes") else { return [:] }
+        var out: [String: String] = [:]
+        for r in rows { if let u = r.string("unit_id"), let q = r.string("q_number") { out["\(u)#\(q)"] = r.string("cause") } }
+        return out
+    }
+
+    func causeStats() -> [CauseStat] {
+        guard let rows = try? db?.query("SELECT cause, channel, COUNT(*) AS n FROM causes GROUP BY cause, channel") else { return [] }
+        return rows.map { CauseStat(cause: $0.string("cause") ?? "", channel: $0.string("channel") ?? "", count: $0.int("n") ?? 0) }
+    }
+
+    // MARK: 逐句听写
+
+    func saveDictation(unitId: String, sentence: Int, score: Double) {
+        _ = try? db?.execute("INSERT OR REPLACE INTO dictation VALUES(?,?,?,?)",
+                             [unitId, sentence, score, Date().timeIntervalSince1970])
+    }
+
+    func dictationScores(unitId: String) -> [Int: Double] {
+        guard let rows = try? db?.query("SELECT sentence_index, score FROM dictation WHERE unit_id=?", [unitId]) else { return [:] }
+        var out: [Int: Double] = [:]
+        for r in rows { if let i = r.int("sentence_index") { out[i] = r.double("score") ?? 0 } }
+        return out
+    }
+
+    func dictationProgress() -> [String: Int] {
+        guard let rows = try? db?.query("SELECT unit_id, COUNT(*) AS n FROM dictation GROUP BY unit_id") else { return [:] }
+        var out: [String: Int] = [:]
+        for r in rows { if let u = r.string("unit_id") { out[u] = r.int("n") ?? 0 } }
+        return out
+    }
+
+    // MARK: 答案词拼写
+
+    func seedSpellCards(_ items: [(unitId: String, qNumber: String, word: String)]) {
+        let now = Date().timeIntervalSince1970
+        for it in items {
+            _ = try? db?.execute("INSERT OR IGNORE INTO spell_cards(key,unit_id,q_number,word,due,interval,created_at) VALUES(?,?,?,?,?,0,?)",
+                                 ["\(it.unitId)#\(it.qNumber)", it.unitId, it.qNumber, it.word, now, now])
+        }
+    }
+
+    func spellCards(dueOnly: Bool) -> [SpellCard] {
+        let rows: [SQLiteDB.Row]?
+        if dueOnly {
+            rows = try? db?.query("SELECT * FROM spell_cards WHERE due<=? ORDER BY reps>0 DESC, due LIMIT 400",
+                                  [Date().timeIntervalSince1970])
+        } else {
+            rows = try? db?.query("SELECT * FROM spell_cards ORDER BY due")
+        }
+        guard let rows else { return [] }
+        return rows.map {
+            SpellCard(key: $0.string("key") ?? "", unitId: $0.string("unit_id") ?? "", qNumber: $0.string("q_number") ?? "",
+                      word: $0.string("word") ?? "", due: Date(timeIntervalSince1970: $0.double("due") ?? 0),
+                      interval: $0.double("interval") ?? 0, reps: $0.int("reps") ?? 0, lapses: $0.int("lapses") ?? 0)
+        }
+    }
+
+    func reviewSpell(_ c: SpellCard, correct: Bool, answer: String) {
+        let cal = Calendar.current
+        var interval = c.interval
+        var reps = c.reps
+        var lapses = c.lapses
+        if correct {
+            reps += 1
+            interval = reps == 1 ? 1 : max(2, (interval * 2.3).rounded())
+        } else {
+            reps = 0
+            lapses += 1
+            interval = 0
+        }
+        // 答错的当天稍后再出一次；答对按间隔推后
+        let due = interval == 0 ? Date().addingTimeInterval(10 * 60)
+            : cal.date(byAdding: .day, value: Int(interval), to: cal.startOfDay(for: Date()))!.addingTimeInterval(4 * 3600)
+        _ = try? db?.execute("UPDATE spell_cards SET due=?, interval=?, reps=?, lapses=? WHERE key=?",
+                             [due.timeIntervalSince1970, interval, reps, lapses, c.key])
+        _ = try? db?.execute("INSERT INTO spell_log(key,at,correct,answer) VALUES(?,?,?,?)",
+                             [c.key, Date().timeIntervalSince1970, correct ? 1 : 0, answer])
+    }
+
+    func spellStats() -> (total: Int, learned: Int, today: Int) {
+        let total: Int = db?.scalar("SELECT COUNT(*) FROM spell_cards") ?? 0
+        let learned: Int = db?.scalar("SELECT COUNT(*) FROM spell_cards WHERE reps>=3") ?? 0
+        let today: Int = db?.scalar("SELECT COUNT(*) FROM spell_log WHERE at>=?",
+                                    [Calendar.current.startOfDay(for: Date()).timeIntervalSince1970]) ?? 0
+        return (total, learned, today)
+    }
+
+    func attemptedUnits() -> Set<String> {
+        guard let rows = try? db?.query("SELECT DISTINCT unit_id FROM attempts") else { return [] }
+        return Set(rows.compactMap { $0.string("unit_id") })
+    }
+
+    // MARK: 作答
+
+    func saveAttempt(id: String, unitId: String, channel: String, title: String, started: Date, finished: Date,
+                     outcomes: [QuestionOutcome]) {
+        guard let db else { return }
+        let correct = outcomes.filter(\.isCorrect).count
+        _ = try? db.execute("INSERT OR REPLACE INTO attempts VALUES(?,?,?,?,?,?,?,?,?)",
+                        [id, unitId, channel, title, started.timeIntervalSince1970, finished.timeIntervalSince1970,
+                         Int(finished.timeIntervalSince(started)), correct, outcomes.count])
+        for o in outcomes {
+            _ = try? db.execute("INSERT OR REPLACE INTO responses VALUES(?,?,?,?,?,?,?,?,?,?)",
+                            [id, unitId, o.qNumber, o.user, o.right, o.isCorrect ? 1 : 0, o.typeKey, o.typeName,
+                             channel, finished.timeIntervalSince1970])
+            let key = "\(unitId)#\(o.qNumber)"
+            if !o.isCorrect {
+                // 做错：进入错题本，明天复习
+                _ = try? db.execute("""
+                    INSERT INTO cards(key,unit_id,q_number,channel,type_key,type_name,title,due,interval,ease,reps,lapses,last_answer,mastered,created_at)
+                    VALUES(?,?,?,?,?,?,?,?,1,2.3,0,1,?,0,?)
+                    ON CONFLICT(key) DO UPDATE SET due=excluded.due, interval=1, reps=0, lapses=lapses+1,
+                      last_answer=excluded.last_answer, mastered=0
+                    """, [key, unitId, o.qNumber, channel, o.typeKey, o.typeName, title,
+                          Scheduler.startOfTomorrow.timeIntervalSince1970, o.user, Date().timeIntervalSince1970])
+            }
+        }
+    }
+
+    func progress() -> [String: UnitProgress] {
+        guard let db, let rows = try? db.query("""
+            SELECT unit_id, COUNT(*) AS n, MAX(CAST(correct AS REAL)/MAX(total,1)) AS best,
+              (SELECT CAST(a2.correct AS REAL)/MAX(a2.total,1) FROM attempts a2 WHERE a2.unit_id=a.unit_id ORDER BY finished_at DESC LIMIT 1) AS last,
+              MAX(finished_at) AS last_at
+            FROM attempts a GROUP BY unit_id
+            """) else { return [:] }
+        var out: [String: UnitProgress] = [:]
+        for r in rows {
+            guard let u = r.string("unit_id") else { continue }
+            out[u] = UnitProgress(attempts: r.int("n") ?? 0, best: r.double("best") ?? 0, last: r.double("last") ?? 0,
+                                  lastAt: Date(timeIntervalSince1970: r.double("last_at") ?? 0))
+        }
+        return out
+    }
+
+    func recentAttempts(limit: Int = 20) -> [AttemptRecord] {
+        guard let db, let rows = try? db.query("SELECT * FROM attempts ORDER BY finished_at DESC LIMIT \(limit)") else { return [] }
+        return rows.map {
+            AttemptRecord(id: $0.string("id") ?? "", unitId: $0.string("unit_id") ?? "", channel: $0.string("channel") ?? "",
+                          title: $0.string("title") ?? "", startedAt: Date(timeIntervalSince1970: $0.double("started_at") ?? 0),
+                          duration: $0.int("duration") ?? 0, correct: $0.int("correct") ?? 0, total: $0.int("total") ?? 0)
+        }
+    }
+
+    func lastResponses(unitId: String) -> [String: String] {
+        guard let db, let attempt: String = db.scalar("SELECT id FROM attempts WHERE unit_id=? ORDER BY finished_at DESC LIMIT 1", [unitId]),
+              let rows = try? db.query("SELECT q_number, user_answer FROM responses WHERE attempt_id=?", [attempt]) else { return [:] }
+        var out: [String: String] = [:]
+        for r in rows { if let q = r.string("q_number") { out[q] = r.string("user_answer") ?? "" } }
+        return out
+    }
+
+    // MARK: 错题本
+
+    private func card(_ r: SQLiteDB.Row) -> ReviewCard {
+        ReviewCard(key: r.string("key") ?? "", unitId: r.string("unit_id") ?? "", qNumber: r.string("q_number") ?? "",
+                   channel: r.string("channel") ?? "", typeKey: r.string("type_key") ?? "", typeName: r.string("type_name") ?? "",
+                   title: r.string("title") ?? "", due: Date(timeIntervalSince1970: r.double("due") ?? 0),
+                   interval: r.double("interval") ?? 1, ease: r.double("ease") ?? 2.3, reps: r.int("reps") ?? 0,
+                   lapses: r.int("lapses") ?? 0, lastAnswer: r.string("last_answer"), mastered: (r.int("mastered") ?? 0) != 0)
+    }
+
+    func dueCards(now: Date = Date()) -> [ReviewCard] {
+        guard let db, let rows = try? db.query("SELECT * FROM cards WHERE mastered=0 AND due<=? ORDER BY due, key",
+                                              [now.timeIntervalSince1970]) else { return [] }
+        return rows.map(card)
+    }
+
+    func allCards() -> [ReviewCard] {
+        guard let db, let rows = try? db.query("SELECT * FROM cards ORDER BY mastered, due") else { return [] }
+        return rows.map(card)
+    }
+
+    func review(_ c: ReviewCard, correct: Bool, answer: String) {
+        guard let db else { return }
+        let next = Scheduler.next(c, correct: correct)
+        _ = try? db.execute("UPDATE cards SET due=?, interval=?, ease=?, reps=?, lapses=?, last_answer=?, mastered=? WHERE key=?",
+                        [next.due.timeIntervalSince1970, next.interval, next.ease, next.reps, next.lapses, answer,
+                         next.mastered ? 1 : 0, c.key])
+        _ = try? db.execute("INSERT INTO review_log(key,at,correct,answer) VALUES(?,?,?,?)",
+                        [c.key, Date().timeIntervalSince1970, correct ? 1 : 0, answer])
+    }
+
+    func setMastered(_ key: String, _ mastered: Bool) {
+        _ = try? db?.execute("UPDATE cards SET mastered=?, due=? WHERE key=?",
+                         [mastered ? 1 : 0, Date().timeIntervalSince1970, key])
+    }
+
+    func reviewsToday() -> Int {
+        db?.scalar("SELECT COUNT(*) FROM review_log WHERE at>=?", [Calendar.current.startOfDay(for: Date()).timeIntervalSince1970]) ?? 0
+    }
+
+    // MARK: 统计
+
+    func typeStats() -> [TypeStat] {
+        guard let db, let rows = try? db.query("""
+            SELECT channel, type_key, MAX(type_name) AS type_name, SUM(correct) AS c, COUNT(*) AS n
+            FROM responses GROUP BY channel, type_key ORDER BY channel, n DESC
+            """) else { return [] }
+        return rows.map {
+            TypeStat(typeKey: $0.string("type_key") ?? "", typeName: $0.string("type_name") ?? "", channel: $0.string("channel") ?? "",
+                     correct: $0.int("c") ?? 0, total: $0.int("n") ?? 0)
+        }
+    }
+
+    func dayStats(days: Int = 30) -> [DayStat] {
+        let cal = Calendar.current
+        let start = cal.date(byAdding: .day, value: -(days - 1), to: cal.startOfDay(for: Date()))!
+        var buckets: [Date: DayStat] = [:]
+        for i in 0..<days {
+            let d = cal.date(byAdding: .day, value: i, to: start)!
+            buckets[d] = DayStat(day: d, minutes: 0, questions: 0, correct: 0)
+        }
+        if let db, let rows = try? db.query("SELECT finished_at, duration, correct, total FROM attempts WHERE finished_at>=?",
+                                            [start.timeIntervalSince1970]) {
+            for r in rows {
+                let d = cal.startOfDay(for: Date(timeIntervalSince1970: r.double("finished_at") ?? 0))
+                buckets[d]?.minutes += Double(r.int("duration") ?? 0) / 60
+                buckets[d]?.questions += r.int("total") ?? 0
+                buckets[d]?.correct += r.int("correct") ?? 0
+            }
+        }
+        if let db, let rows = try? db.query("SELECT at, correct FROM review_log WHERE at>=?", [start.timeIntervalSince1970]) {
+            for r in rows {
+                let d = cal.startOfDay(for: Date(timeIntervalSince1970: r.double("at") ?? 0))
+                buckets[d]?.questions += 1
+                buckets[d]?.correct += r.int("correct") ?? 0
+            }
+        }
+        return buckets.values.sorted { $0.day < $1.day }
+    }
+
+    func streak() -> Int {
+        let days = dayStats(days: 120).reversed()
+        var n = 0
+        for (i, d) in days.enumerated() {
+            if d.questions > 0 { n += 1 } else if i == 0 { continue } else { break }
+        }
+        return n
+    }
+
+    func totals() -> (attempts: Int, questions: Int, correct: Int, minutes: Int) {
+        guard let db, let r = try? db.query("SELECT COUNT(*) AS a, COALESCE(SUM(total),0) AS q, COALESCE(SUM(correct),0) AS c, COALESCE(SUM(duration),0) AS s FROM attempts").first
+        else { return (0, 0, 0, 0) }
+        return (r.int("a") ?? 0, r.int("q") ?? 0, r.int("c") ?? 0, (r.int("s") ?? 0) / 60)
+    }
+
+    // MARK: 写作草稿
+
+    func draft(_ unitId: String) -> (text: String, seconds: Int, done: Bool)? {
+        guard let r = try? db?.query("SELECT text, seconds, done FROM drafts WHERE unit_id=?", [unitId]).first else { return nil }
+        return (r.string("text") ?? "", r.int("seconds") ?? 0, (r.int("done") ?? 0) != 0)
+    }
+
+    func saveDraft(_ unitId: String, text: String, seconds: Int, done: Bool) {
+        let words = text.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).count
+        _ = try? db?.execute("INSERT OR REPLACE INTO drafts VALUES(?,?,?,?,?,?)",
+                         [unitId, text, words, seconds, Date().timeIntervalSince1970, done ? 1 : 0])
+    }
+
+    func writingDone() -> Set<String> {
+        guard let rows = try? db?.query("SELECT unit_id FROM drafts WHERE done=1") else { return [] }
+        return Set(rows.compactMap { $0.string("unit_id") })
+    }
+
+    func addDispute(unitId: String, qNumber: String, note: String) {
+        _ = try? db?.execute("INSERT INTO disputes VALUES(?,?,?,?)", [unitId, qNumber, Date().timeIntervalSince1970, note])
+    }
+}

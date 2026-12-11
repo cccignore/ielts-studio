@@ -5,7 +5,8 @@ import Foundation
 /// 复盘侧边栏用本机的 Claude CLI（无头模式）回答问题：不开工具、不加载 MCP 和技能，
 /// 工作目录是 app 自己的空文件夹，只加载 local 设置，因此不会读到全局 CLAUDE.md。
 enum ClaudeCLI {
-    static let defaultCommand = "~/.local/bin/claude-neu"
+    /// 默认在登录 shell 的 PATH 里找 claude；可在设置里改成别的命令或完整路径
+    static let defaultCommand = "claude"
     static var command: String {
         let s = UserDefaults.standard.string(forKey: "claudeCommand")?.trimmingCharacters(in: .whitespaces) ?? ""
         return s.isEmpty ? defaultCommand : s

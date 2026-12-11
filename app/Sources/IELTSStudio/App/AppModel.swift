@@ -41,6 +41,7 @@ final class AppModel {
     let bank = BankStore()
     let study = StudyStore()
     let sync = SyncService()
+    let account = AccountService()
 
     var selection: SidebarItem? = .today
     /// 任何学习记录变化后自增，视图据此刷新
@@ -60,6 +61,9 @@ final class AppModel {
             selection = item
         }
         refresh()
+        account.refresh()
+        // 同步引擎随 App 打包：装到数据文件夹，并按设置装好每天的定时任务
+        DispatchQueue.global(qos: .utility).async { SyncInstaller.ensure() }
         // 预先取登录 shell 的 PATH，复盘侧边栏第一次调用 Claude CLI 时不卡界面
         DispatchQueue.global(qos: .utility).async { _ = ClaudeCLI.shellPath }
         // 学习记录每天备份一次：启动时和切回 App 时检查

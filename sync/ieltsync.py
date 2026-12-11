@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """IELTS Studio 题库同步引擎。
 
-把九分学长在线题库同步到本地 SQLite（~/Library/Application Support/IELTSStudio/bank.db），
+把在线题库同步到本地 SQLite（~/Library/Application Support/IELTSStudio/bank.db），
 供 IELTS Studio 应用读取。只用标准库，兼容 /usr/bin/python3 (3.9)。
 
 子命令：
@@ -13,6 +13,9 @@
   answers [--limit]  交空白答卷取标准答案（受每日限额约束）
   recheck UNIT_ID…   对一个或多个单元重交一次，核对答案
   status             输出 JSON 状态，供应用读取
+
+登录凭证按顺序取：IELTS Studio 里登录后存在钥匙串的凭证（服务名 local.ieltsstudio.9fnnn），
+数据文件夹 auth/token，最后是本机桌面客户端的登录状态。目录和题目内容不需要登录。
 """
 import argparse
 import datetime as dt
@@ -22,8 +25,10 @@ import hashlib
 import json
 import os
 import random
+import re
 import sqlite3
 import struct
+import subprocess
 import sys
 import time
 import traceback
@@ -39,6 +44,9 @@ LOG_DIR = os.path.join(DATA, "logs")
 OWN_TOKEN_FILE = os.path.join(DATA, "auth", "token")
 OFFICIAL_LS = os.path.expanduser(
     "~/Library/Application Support/xxgg-electron/Local Storage/leveldb")
+KEYCHAIN_SERVICE = "local.ieltsstudio.9fnnn"
+SECURITY = "/usr/bin/security"
+RENEW_EVERY = 12 * 3600      # App 登录的凭证每 12 小时续期一次
 
 READ_INTERVAL = 2.5          # 普通读取请求之间的最小间隔（秒）
 SUBMIT_INTERVAL = (5.0, 10.0)  # 交卷请求之间的随机间隔（秒）
@@ -111,7 +119,7 @@ def as_list(data):
 
 
 # ------------------------------------------------- token from the official app
-# 九分学长客户端把登录 token 存在 Chromium localStorage（LevelDB）里。
+# 题库的桌面客户端把登录 token 存在 Chromium localStorage（LevelDB）里。
 # 这里实现一个最小的只读 LevelDB 解析器（日志文件 + SSTable + snappy）。
 
 def _varint(b, i):
@@ -259,7 +267,42 @@ def official_app_token():
     return None
 
 
+# ---------------------------------------------------- token from the keychain
+# App 用 /usr/bin/security 写入，这里也只用它读写，钥匙串不会弹授权框；凭证经标准输入传递，不进进程参数。
+
+def _security(args, stdin=None):
+    try:
+        r = subprocess.run([SECURITY] + args, input=stdin, capture_output=True, text=True, timeout=20)
+        return r.returncode, r.stdout
+    except Exception:
+        return -1, ""
+
+
+def keychain_token():
+    code, out = _security(["find-generic-password", "-s", KEYCHAIN_SERVICE, "-w"])
+    tok = out.strip()
+    return tok if code == 0 and tok else None
+
+
+def keychain_account():
+    code, out = _security(["find-generic-password", "-s", KEYCHAIN_SERVICE])
+    m = re.search(r'"acct"<blob>="(.*)"', out) if code == 0 else None
+    return m.group(1) if m else None
+
+
+def keychain_save(account, token):
+    if not account or not token or any(c in account + token for c in '"\\\n\r'):
+        return False
+    cmd = 'add-generic-password -U -s %s -a "%s" -l "IELTS Studio 题库登录" -w "%s"\n' % (
+        KEYCHAIN_SERVICE, account, token)
+    _security(["-i"], stdin=cmd)
+    return keychain_token() == token
+
+
 def load_token():
+    tok = keychain_token()
+    if tok:
+        return tok, "keychain"
     if os.path.exists(OWN_TOKEN_FILE):
         with open(OWN_TOKEN_FILE, encoding="utf-8") as f:
             tok = f.read().strip()
@@ -277,6 +320,17 @@ class AuthError(Exception):
 
 class ApiError(Exception):
     pass
+
+
+class EntitlementError(ApiError):
+    """账号没有开通某项功能（业务码 401 + XXX_ENTITLEMENT_REQUIRED），不是登录失效"""
+
+
+ENTITLEMENT_NAMES = {
+    "MIXED_PRACTICE_ENTITLEMENT_REQUIRED": "组卷练习",
+    "HIGH_FREQUENCY_MORE_ROWS_ENTITLEMENT_REQUIRED": "高频榜完整列表",
+}
+MISSING_ENTITLEMENTS = set()
 
 
 class Client:
@@ -333,9 +387,19 @@ class Client:
             if code == "200":
                 return payload.get("data")
             msg = str(payload.get("msg") or payload.get("message") or "")
+            data_ = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+            detail = " ".join(str(data_.get(k) or "") for k in ("error", "businessCode"))
+            ent = re.search(r"[A-Z_]+_ENTITLEMENT_REQUIRED", msg + " " + detail)
+            if ent and "PRACTICE_AUTH_REQUIRED" not in msg + detail:
+                name = ent.group(0)
+                if name not in MISSING_ENTITLEMENTS:
+                    MISSING_ENTITLEMENTS.add(name)
+                    log("当前账号没有「%s」权限（%s），这部分内容跳过" % (ENTITLEMENT_NAMES.get(name, name), name))
+                raise EntitlementError("权限不足 %s %s" % (name, path))
             # 服务器对已下线的题也返回业务码 401（msg 为 "... not found"），这是单篇失败，不是登录失效
             if "not found" not in msg.lower() and (
-                    code == "401" or "login" in msg.lower() or "登录" in msg or "AUTH" in msg):
+                    code in ("401", "403", "10401", "10403") or "PRACTICE_AUTH_REQUIRED" in detail
+                    or "login" in msg.lower() or "登录" in msg or "AUTH" in msg):
                 raise AuthError("业务码 %s %s %s" % (code, msg, path))
             raise ApiError("业务码 %s %s %s" % (code, msg, path))
         raise ApiError("重试次数用尽 %s" % path)
@@ -627,6 +691,9 @@ def sync_writing(db, client, stats, limit=None):
             db.commit()
         except AuthError:
             raise
+        except EntitlementError:
+            counts["failed"] += 1
+            break
         except ApiError as e:
             counts["failed"] += 1
             log("写作拉取失败 %s: %s" % (uid, e))
@@ -762,6 +829,9 @@ def sync_answers(db, client, stats, limit=None, no_cap=False):
             log("答案 %s: %d 题" % (uid, keys))
         except AuthError:
             raise
+        except EntitlementError:
+            failed += 1
+            break
         except ApiError as e:
             failed += 1
             log("答案拉取失败 %s: %s" % (uid, e))
@@ -774,6 +844,42 @@ def sync_answers(db, client, stats, limit=None, no_cap=False):
 
 
 # -------------------------------------------------------------------- main
+
+def _token_of(data):
+    if isinstance(data, str):
+        return data or None
+    if isinstance(data, dict):
+        for k in ("token", "accessToken", "studentToken"):
+            if data.get(k):
+                return str(data[k])
+    return None
+
+
+def renew_token(db, client):
+    """App 登录的凭证定期续期，新凭证写回钥匙串。登录已失效时抛 AuthError。"""
+    last = meta_get(db, "token_renewed_at")
+    if last:
+        try:
+            if (dt.datetime.now() - dt.datetime.fromisoformat(last)).total_seconds() < RENEW_EVERY:
+                return
+        except ValueError:
+            pass
+    try:
+        data = client.call("POST", "/user-auth/v1/session/renew", body={}, auth=True, timeout=15)
+    except ApiError as e:
+        log("登录续期失败（不影响本次同步）：%s" % e)
+        return
+    new = _token_of(data)
+    if new and new != client.token:
+        account = keychain_account()
+        if account and keychain_save(account, new):
+            client.token = new
+            log("登录已续期")
+        else:
+            log("登录续期成功，但写回钥匙串失败，继续用原来的凭证")
+    meta_set(db, "token_renewed_at", now())
+    db.commit()
+
 
 def run(mode, args):
     os.makedirs(DATA, exist_ok=True)
@@ -793,6 +899,14 @@ def run(mode, args):
     db.commit()
     stats = {"token_source": source}
     status, error = "ok", None
+    auth_lost = None
+    if token and source == "keychain" and mode in ("daily", "sync"):
+        # 续期失败说明登录已失效：本次照常同步不需要登录的目录和题目，答案留到重新登录后
+        try:
+            renew_token(db, client)
+        except AuthError as e:
+            auth_lost = str(e)
+            token = client.token = None
     try:
         if mode in ("daily", "sync"):
             # 按“今天是否已完整同步过”区分，而不是按钟点：早上的定时因合盖错过、下午醒来补跑时仍做完整同步。
@@ -829,15 +943,20 @@ def run(mode, args):
                 keys, _ = harvest_unit(db, client, uid, reason="recheck")
                 stats["recheck"][uid] = keys
     except AuthError as e:
-        status, error = "auth_error", str(e)
-        log("登录失效：%s。请打开九分学长客户端重新登录后再同步。" % e)
-        meta_set(db, "auth_error_at", now())
+        auth_lost = str(e)
     except Exception as e:
         status, error = "error", "%s\n%s" % (e, traceback.format_exc())
         log("同步出错：%s" % e)
-    else:
-        if status == "ok":
-            meta_set(db, "auth_error_at", "")
+    if auth_lost:
+        status, error = "auth_error", auth_lost
+        log("登录失效：%s。请在 IELTS Studio 的「题库同步」页重新登录后再同步。" % auth_lost)
+        meta_set(db, "auth_error_at", now())
+    elif status == "ok":
+        meta_set(db, "auth_error_at", "")
+    if MISSING_ENTITLEMENTS:
+        meta_set(db, "entitlement_missing", ",".join(sorted(MISSING_ENTITLEMENTS)))
+    elif status == "ok" and mode in ("daily", "sync", "answers", "writing"):
+        meta_set(db, "entitlement_missing", "")
     stats["requests"] = client.requests
     db.execute("UPDATE sync_runs SET finished_at=?, status=?, summary=?, error=? WHERE id=?",
                (now(), status, dumps(stats), error, run_id))
@@ -864,6 +983,8 @@ def status_json():
         "running": dict(running) if running else None,
         "authError": meta_get(db, "auth_error_at") or None,
         "tokenAvailable": load_token()[0] is not None,
+        "tokenSource": load_token()[1],
+        "entitlementMissing": [x for x in (meta_get(db, "entitlement_missing") or "").split(",") if x],
     }
 
 

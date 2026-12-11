@@ -113,6 +113,8 @@ struct BankStatus: Equatable {
     var lastRunStatus: String?
     var runningSince: String?
     var authError: String?
+    /// 同步时遇到的账号权限不足（错误码，逗号分隔存在 meta 里）
+    var entitlementMissing: [String] = []
 }
 
 // MARK: - 题库只读访问
@@ -290,7 +292,7 @@ final class BankStore {
         for r in rows("SELECT channel, COUNT(*) AS n FROM units WHERE removed=0 AND COALESCE(entry_mode,'') != 'memory_link' GROUP BY channel") {
             s.units[r.string("channel") ?? "?"] = r.int("n") ?? 0
         }
-        s.content = rows("SELECT COUNT(*) AS n FROM unit_content").first?.int("n") ?? 0
+        s.content = rows("SELECT COUNT(*) AS n FROM unit_content c JOIN units u ON u.unit_id=c.unit_id WHERE u.removed=0 AND COALESCE(u.entry_mode,'') != 'memory_link'").first?.int("n") ?? 0
         s.answers = rows("SELECT COUNT(*) AS n FROM answers WHERE attempt_id IS NOT NULL").first?.int("n") ?? 0
         let today = DateFormatter.day.string(from: Date())
         s.answersToday = rows("SELECT COUNT(*) AS n FROM events WHERE day=? AND kind='answers_fetched'", [today]).first?.int("n") ?? 0
@@ -302,6 +304,9 @@ final class BankStore {
         }
         if let a = rows("SELECT value FROM meta WHERE key='auth_error_at'").first?.string("value"), !a.isEmpty {
             s.authError = a
+        }
+        if let e = rows("SELECT value FROM meta WHERE key='entitlement_missing'").first?.string("value"), !e.isEmpty {
+            s.entitlementMissing = e.split(separator: ",").map(String.init)
         }
         return s
     }

@@ -66,7 +66,7 @@ final class SyncService {
     func run(_ args: [String], completion: ((Bool) -> Void)? = nil) {
         guard !isRunning else { completion?(false); return }
         guard scriptInstalled else {
-            lastError = "没有找到同步引擎：\(Paths.syncScript.path)。请先运行 scripts/install_sync.sh。"
+            lastError = "没有找到同步引擎：\(Paths.syncScript.path)。请用 scripts/build_app.sh 重新安装 App，它会自带同步引擎。"
             completion?(false)
             return
         }

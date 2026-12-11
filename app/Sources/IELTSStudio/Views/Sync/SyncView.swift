@@ -4,6 +4,8 @@ struct SyncView: View {
     @Environment(AppModel.self) private var app
     @State private var events: [SyncEvent] = []
     @State private var fileLog: [String] = []
+    @State private var showLogin = false
+    @AppStorage(SyncInstaller.autoSyncKey) private var autoSync = true
 
     var body: some View {
         let s = app.sync.status
@@ -27,10 +29,22 @@ struct SyncView: View {
                     .controlSize(.large)
                 }
 
-                if s.authError != nil {
+                AccountCard(showLogin: $showLogin)
+
+                if let at = s.authError, at > (app.account.lastLoginAt ?? "") {
                     GlassCard(tint: .orange) {
-                        Label("登录已失效（\(s.authError ?? "")）。请打开九分学长客户端重新登录，然后点「立即同步」。", systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.orange)
+                        HStack(spacing: 12) {
+                            Label("题库账号登录已失效（\(at)），答案和写作题暂停同步。重新登录后点「立即同步」。", systemImage: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                            Spacer(minLength: 8)
+                            Button("重新登录") { showLogin = true }.buttonStyle(.glass)
+                        }
+                    }
+                }
+                if !s.entitlementMissing.isEmpty {
+                    GlassCard(tint: .yellow) {
+                        Label("当前账号没有\(s.entitlementMissing.map { "「\(Self.entitlementName($0))」" }.joined(separator: "、"))权限，这部分内容暂时同步不了，其余题目不受影响。", systemImage: "lock.fill")
+                            .foregroundStyle(.secondary)
                     }
                 }
                 if let e = app.sync.lastError {
@@ -45,8 +59,14 @@ struct SyncView: View {
 
                 GlassCard {
                     VStack(alignment: .leading, spacing: 8) {
-                        Label("同步节奏", systemImage: "calendar.badge.clock").font(.headline)
-                        Text("每天 06:30 自动检查目录、专辑和热榜，拉取新题，并轮换复核 25 篇已有题目；每月 1–7 日 18:30 再检查一次，赶上阅读月度换题。")
+                        HStack {
+                            Label("同步节奏", systemImage: "calendar.badge.clock").font(.headline).foregroundStyle(.primary)
+                            Spacer()
+                            Toggle("每天自动同步", isOn: $autoSync)
+                                .toggleStyle(.switch)
+                                .foregroundStyle(.primary)
+                        }
+                        Text("每天 06:30 完整同步：检查目录、专辑和热榜，拉取新题，并轮换复核 25 篇已有题目。18:30 补上当天没取完的答案；每月 1–7 日这一次改为再完整同步一次，赶上阅读月度换题。电脑那时在睡眠的话，醒来后补跑。")
                         Text("答案靠交空白答卷获取，每天最多 100 篇，每次间隔 5–10 秒。只有新题或题目内容变化时才重新获取。")
                     }
                     .font(.callout)
@@ -91,9 +111,24 @@ struct SyncView: View {
         }
         .scrollEdgeEffectStyle(.soft, for: .top)
         .pageChrome("题库同步", tint: .indigo)
+        .sheet(isPresented: $showLogin) { LoginSheet().environment(app) }
+        .onChange(of: autoSync) { _, on in
+            DispatchQueue.global(qos: .utility).async {
+                if on { SyncInstaller.installJob() } else { SyncInstaller.removeJob() }
+            }
+        }
+        .onAppear { app.account.refresh() }
         .task(id: "\(app.bankRevision)-\(app.sync.isRunning)") {
             events = app.bank.events(limit: 40, kinds: ["new_unit", "album_changed", "content_changed", "unit_removed", "keyword_index_changed"])
             fileLog = app.sync.tailLogFile(lines: 60)
+        }
+    }
+
+    static func entitlementName(_ code: String) -> String {
+        switch code {
+        case "MIXED_PRACTICE_ENTITLEMENT_REQUIRED": return "组卷练习"
+        case "HIGH_FREQUENCY_MORE_ROWS_ENTITLEMENT_REQUIRED": return "高频榜完整列表"
+        default: return code
         }
     }
 
@@ -243,6 +278,7 @@ struct SettingsView: View {
                 LabeledContent("数据文件夹", value: Paths.dataDir.path)
                 Button("在 Finder 中显示") { NSWorkspace.shared.open(Paths.dataDir) }
                 LabeledContent("同步引擎", value: app.sync.scriptInstalled ? "已安装" : "未安装")
+                LabeledContent("每日定时同步", value: SyncInstaller.jobInstalled ? "已开启（06:30 / 18:30）" : "未开启")
             }
         }
         .formStyle(.grouped)

@@ -8,6 +8,7 @@ enum Paths {
     static var audioDir: URL { dataDir.appendingPathComponent("audio", isDirectory: true) }
     static var syncScript: URL { dataDir.appendingPathComponent("sync/ieltsync.py") }
     static var syncLog: URL { dataDir.appendingPathComponent("logs/sync.log") }
+    static var speakingDir: URL { dataDir.appendingPathComponent("speaking", isDirectory: true) }
 
     static func ensure() {
         try? FileManager.default.createDirectory(at: audioDir, withIntermediateDirectories: true)

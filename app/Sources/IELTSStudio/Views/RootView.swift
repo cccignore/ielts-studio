@@ -15,6 +15,7 @@ struct RootView: View {
                     row(.listening)
                     row(.reading)
                     row(.writing)
+                    row(.speaking)
                     row(.mock)
                 }
                 Section("精练") {
@@ -89,6 +90,7 @@ private struct PageHost: View {
         case .listening: LibraryView(channel: .listening)
         case .reading: LibraryView(channel: .reading)
         case .writing: WritingLibraryView()
+        case .speaking: SpeakingView()
         case .mock: MockView()
         case .dictation: DictationView()
         case .vocab: VocabView()

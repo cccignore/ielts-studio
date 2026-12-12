@@ -1,13 +1,14 @@
 import Foundation
 
-/// 题库账号的登录凭证存在登录钥匙串里。
+/// 登录凭证和 API key 存在登录钥匙串里。
 /// 读写都经过 /usr/bin/security：同步脚本也用它读取，条目的访问控制只信任这一个系统程序，
 /// App 重新编译、签名变化后也不会弹出钥匙串授权框。凭证只经标准输入传给 security，不出现在进程参数里。
-enum Keychain {
-    static let service = "local.ieltsstudio.9fnnn"
+struct KeychainItem {
+    let service: String
+    let label: String
 
     @discardableResult
-    private static func security(_ args: [String], input: String? = nil) -> (status: Int32, output: String) {
+    private func security(_ args: [String], input: String? = nil) -> (status: Int32, output: String) {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/security")
         p.arguments = args
@@ -26,32 +27,39 @@ enum Keychain {
         return (p.terminationStatus, String(decoding: data, as: UTF8.self))
     }
 
-    /// 钥匙串里有没有登录凭证（只读属性，不读凭证本身）
-    static func hasItem() -> Bool {
+    /// 钥匙串里有没有这一条（只读属性，不读凭证本身）
+    func exists() -> Bool {
         security(["find-generic-password", "-s", service]).status == 0
     }
 
-    static func token() -> String? {
+    func read() -> String? {
         let r = security(["find-generic-password", "-s", service, "-w"])
         let t = r.output.trimmingCharacters(in: .whitespacesAndNewlines)
         return r.status == 0 && !t.isEmpty ? t : nil
     }
 
-    static func save(account: String, token: String) -> Bool {
+    func save(account: String, secret: String) -> Bool {
         let unsafe = CharacterSet(charactersIn: "\"\\\n\r")
-        guard !token.isEmpty, account.rangeOfCharacter(from: unsafe) == nil,
-              token.rangeOfCharacter(from: unsafe) == nil else { return false }
+        guard !secret.isEmpty, account.rangeOfCharacter(from: unsafe) == nil,
+              secret.rangeOfCharacter(from: unsafe) == nil else { return false }
         delete()
-        security(["-i"], input: "add-generic-password -s \(service) -a \"\(account)\" -l \"IELTS Studio 题库登录\" -w \"\(token)\"\n")
-        return Self.token() == token
+        security(["-i"], input: "add-generic-password -s \(service) -a \"\(account)\" -l \"\(label)\" -w \"\(secret)\"\n")
+        return read() == secret
     }
 
-    static func delete() {
+    func delete() {
         // 同一个服务名下可能有多条（换过账号），逐条删掉
         for _ in 0..<5 {
             if security(["delete-generic-password", "-s", service]).status != 0 { break }
         }
     }
+}
+
+enum Keychain {
+    /// 题库账号的登录凭证；同步脚本按这个服务名读取
+    static let bank = KeychainItem(service: "local.ieltsstudio.9fnnn", label: "IELTS Studio 题库登录")
+    /// Gemini API key，口语对话用
+    static let gemini = KeychainItem(service: "local.ieltsstudio.gemini", label: "IELTS Studio Gemini API key")
 }
 
 /// 题库账号接口：邮箱验证码登录（没有账号时自动注册）、密码登录
@@ -175,7 +183,7 @@ final class AccountService {
 
     func refresh() {
         DispatchQueue.global(qos: .utility).async {
-            let has = Keychain.hasItem()
+            let has = Keychain.bank.exists()
             DispatchQueue.main.async { self.signedIn = has }
         }
     }
@@ -196,7 +204,7 @@ final class AccountService {
         guard let token = JiufenAPI.token(from: data) else {
             throw JiufenAPI.Failure(code: "NO_TOKEN", message: "登录成功，但服务器没有返回登录凭证，请稍后重试。")
         }
-        let saved = await Task.detached(priority: .userInitiated) { Keychain.save(account: email, token: token) }.value
+        let saved = await Task.detached(priority: .userInitiated) { Keychain.bank.save(account: email, secret: token) }.value
         guard saved else {
             throw JiufenAPI.Failure(code: "KEYCHAIN", message: "登录成功，但没能写入钥匙串。请确认登录钥匙串已解锁后重试。")
         }
@@ -216,7 +224,7 @@ final class AccountService {
 
     func logout() {
         signedIn = false
-        DispatchQueue.global(qos: .userInitiated).async { Keychain.delete() }
+        DispatchQueue.global(qos: .userInitiated).async { Keychain.bank.delete() }
     }
 
     private static let stamp: DateFormatter = {

@@ -168,6 +168,10 @@ final class StudyStore {
         CREATE INDEX IF NOT EXISTS writing_reviews_unit ON writing_reviews(unit_id);
         CREATE TABLE IF NOT EXISTS question_notes(
           unit_id TEXT, q_number TEXT, text TEXT, updated_at REAL, PRIMARY KEY(unit_id, q_number));
+        CREATE TABLE IF NOT EXISTS speaking_sessions(
+          id INTEGER PRIMARY KEY AUTOINCREMENT, mode TEXT, started_at REAL, duration REAL, transcript TEXT,
+          audio TEXT, live_model TEXT, grader_model TEXT, fc REAL, lr REAL, gra REAL, p REAL, overall REAL,
+          report TEXT, error TEXT);
         """)
     }
 

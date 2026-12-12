@@ -8,6 +8,7 @@
 - 听力、阅读题库：按专辑、Part、状态筛选，按雅思机考界面作答，交卷后逐题复盘，听力原文随录音逐句高亮
 - 「问 Claude」侧栏：讲错题、同义替换、值得积累的表达，回答可以存为题目笔记，或一键把生词收进单词本
 - 写作：机考写作页，交卷后由 Claude 按四项评分标准打分，给出逐句修改和改写范文
+- 口语：和 AI 考官实时语音对话（完整模考、单项 Part 1/2/3、陪练），结束后听录音按四项评分标准打分，包括发音
 - 整套模考：听力、阅读按官方换算表出 Band 分，带分数走势；写作两篇批改后合成写作分
 - 错题本（间隔复习）、单词本（离线词典、拼写复习）、逐句听写、统计
 - 学习记录每天自动备份到 iCloud Drive
@@ -19,7 +20,8 @@
 1. **macOS 26 或更新版本**，以及 **Xcode 26**（或对应的 Command Line Tools，需要 Swift 6.2）。同步引擎用系统自带的 `/usr/bin/python3`，装好 Command Line Tools 就有。
 2. **一个邮箱。** 在 app 里用邮箱验证码登录题库账号，没有账号会自动注册；已有账号也可以用密码登录。不需要安装题库的桌面客户端。
 3. **Claude Code CLI**（可选）。「问 Claude」和写作批改调用本机的 `claude` 命令，用的是你自己的 Claude 账号和额度。不装也能用其他功能。
-4. **牛津英汉汉英词典**（可选）。单词本的释义来自 macOS 自带的「词典」app，在「词典 → 设置」里勾选「牛津英汉汉英词典」。
+4. **Gemini API key**（可选，口语练习用）。见下文「口语」。
+5. **牛津英汉汉英词典**（可选）。单词本的释义来自 macOS 自带的「词典」app，在「词典 → 设置」里勾选「牛津英汉汉英词典」。
 
 ## 安装
 
@@ -50,12 +52,24 @@ python3 ~/Library/Application\ Support/IELTSStudio/sync/ieltsync.py status
 tail -f ~/Library/Application\ Support/IELTSStudio/logs/sync.log
 ```
 
+## 口语
+
+口语页用 Google 的 Gemini 实时语音模型当考官：你说话，它实时听、用语音回答。完整模考按 Part 1、2、3 的顺序进行，Part 2 有题卡、1 分钟准备和 2 分钟陈述计时，时间到了考官会打断你。结束后，app 把你的录音和对话记录交给 Gemini 批改，按流利与连贯、词汇、语法、发音四项给分，列出发音问题、可以说得更好的句子和值得积累的表达，表达可以一键收进单词本。在口语页粘贴当季题单的话，考官从题单里选题。
+
+使用前需要一个 Gemini API key：
+
+1. 在 [Google AI Studio](https://aistudio.google.com/) 生成 API key。订阅了 Google AI Pro 或 Ultra 的话，先在 Google 开发者计划里领取订阅附带的每月 Google Cloud 额度，关联到 AI Studio 的项目上，用量从额度里扣。
+2. 在 app 的设置 › AI 口语 里粘贴 key，点「检查」。key 存在钥匙串里。
+
+第一次开始对话时系统会请求麦克风权限。app 默认开启系统的回声消除，外放也能用；效果不好时戴上耳机。对话时你的声音会实时发给 Google；录音只存在本机的 `~/Library/Application Support/IELTSStudio/speaking/`，批改时上传一次。
+
 ## 设置
 
 在 app 里按 ⌘, 打开设置，可以调整：
 
 - 机考：听力严格模式、全屏、字号和配色
 - Claude：CLI 命令（默认在 PATH 里找 `claude`，也可以填完整路径）、模型和思考强度
+- AI 口语：Gemini API key、实时对话模型、批改模型和考官声音（模型留空时自动选择）
 
 ## 数据放在哪里
 
@@ -68,6 +82,7 @@ tail -f ~/Library/Application\ Support/IELTSStudio/logs/sync.log
 launchctl bootout gui/$(id -u)/local.ieltsstudio.sync
 rm ~/Library/LaunchAgents/local.ieltsstudio.sync.plist
 security delete-generic-password -s local.ieltsstudio.9fnnn   # 删除钥匙串里的登录凭证
+security delete-generic-password -s local.ieltsstudio.gemini   # 删除 Gemini API key
 rm -rf ~/Applications/IELTS\ Studio.app
 rm -rf ~/Library/Application\ Support/IELTSStudio   # 会删除题库和学习记录，先确认备份
 ```

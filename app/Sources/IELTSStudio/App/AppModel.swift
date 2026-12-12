@@ -3,7 +3,7 @@ import Foundation
 import SwiftUI
 
 enum SidebarItem: String, Hashable, CaseIterable, Identifiable {
-    case today, listening, reading, writing, mock, dictation, vocab, wrongBook, stats, sync
+    case today, listening, reading, writing, speaking, mock, dictation, vocab, wrongBook, stats, sync
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -11,6 +11,7 @@ enum SidebarItem: String, Hashable, CaseIterable, Identifiable {
         case .listening: return "听力"
         case .reading: return "阅读"
         case .writing: return "写作"
+        case .speaking: return "口语"
         case .mock: return "模考"
         case .dictation: return "逐句听写"
         case .vocab: return "单词本"
@@ -25,6 +26,7 @@ enum SidebarItem: String, Hashable, CaseIterable, Identifiable {
         case .listening: return "headphones"
         case .reading: return "book.pages"
         case .writing: return "pencil.and.scribble"
+        case .speaking: return "mic"
         case .mock: return "stopwatch"
         case .dictation: return "waveform.and.mic"
         case .vocab: return "character.book.closed"

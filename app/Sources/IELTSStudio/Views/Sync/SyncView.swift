@@ -244,6 +244,7 @@ struct SettingsView: View {
                 Text("用本机 Claude CLI 的无头模式回答，不开工具、不加载 MCP 和全局 CLAUDE.md，走 CLI 账号的额度。")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            SpeakingSettingsSection()
             Section("学习记录备份") {
                 LabeledContent("位置", value: Backup.usesICloud ? "iCloud 云盘 › IELTS Studio 备份" : "文稿 › IELTS Studio 备份")
                 LabeledContent("最近一次", value: Backup.lastAt?.formatted(.dateTime.month().day().hour().minute()) ?? "还没有")

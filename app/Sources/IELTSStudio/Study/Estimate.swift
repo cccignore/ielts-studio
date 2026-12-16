@@ -32,8 +32,12 @@ extension StudyStore {
                                      [channel, monthAgo]).first, let b = m.double("band"), b > 0 {
                 return .init(band: b, basis: "最近一次模考")
             }
-            let rows = (try? db.query("SELECT correct, total FROM attempts WHERE channel=? AND total > 0 ORDER BY finished_at DESC LIMIT 5",
-                                      [channel])) ?? []
+            let rows = (try? db.query("""
+                SELECT a.correct, a.total FROM attempts a
+                WHERE a.channel=? AND a.total>0
+                  AND NOT EXISTS (SELECT 1 FROM retests t WHERE t.attempt_id=a.id)
+                ORDER BY a.finished_at DESC LIMIT 5
+                """, [channel])) ?? []
             let bands = rows.map { Band.score(channel: channel, correct: $0.int("correct") ?? 0, total: $0.int("total") ?? 0) }
             guard !bands.isEmpty else { return nil }
             return .init(band: WritingScores.half(bands.reduce(0, +) / Double(bands.count)), basis: "最近 \(bands.count) 篇平均")

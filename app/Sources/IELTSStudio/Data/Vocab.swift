@@ -28,6 +28,15 @@ struct VocabItem: Identifiable, Hashable {
     var entry: Lexicon.Entry? { definition.flatMap(Lexicon.parse) }
 }
 
+extension VocabItem {
+    static func reviewQueue(_ items: [VocabItem], limit: Int) -> [VocabItem] {
+        let due = items.filter(\.isDue)
+        let old = due.filter { !$0.isNew }.sorted { $0.due < $1.due }
+        let fresh = due.filter(\.isNew).sorted { $0.createdAt < $1.createdAt }
+        return Array((old + fresh).prefix(limit))
+    }
+}
+
 struct VocabSource: Identifiable, Hashable {
     enum Kind: String, CaseIterable {
         case text, answer, question, dictation, manual

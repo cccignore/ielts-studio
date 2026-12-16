@@ -197,7 +197,7 @@ final class CaptureTextView: NSTextView {
         menu.insertItem(add, at: 0)
         var at = 1
         if onAsk != nil {
-            let ask = NSMenuItem(title: "问 Claude", action: #selector(askAction(_:)), keyEquivalent: "")
+            let ask = NSMenuItem(title: "问 AI", action: #selector(askAction(_:)), keyEquivalent: "")
             ask.target = self
             ask.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: nil)
             menu.insertItem(ask, at: at)

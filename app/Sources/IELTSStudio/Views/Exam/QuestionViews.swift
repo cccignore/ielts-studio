@@ -100,7 +100,7 @@ struct QuestionGroupView: View {
         var review: [String: [String: Any]] = [:]
         if session.phase == .review {
             for n in group.questionNumbers {
-                if let o = session.outcome(n) {
+                if let o = session.outcome(n), o.hasKey {
                     review[n] = ["ok": o.isCorrect, "right": Grader.displayKey(o.right)]
                 }
             }
@@ -292,7 +292,7 @@ struct MultipleChoiceView: View {
         let first = group.questions.first
         let options = group.questions.first(where: { !$0.options.isEmpty })?.options ?? group.options
         let selected = Set(nums.compactMap { session.answers[$0] }.filter { !$0.isEmpty })
-        let reviewing = session.phase == .review && nums.contains { session.outcome($0) != nil }
+        let reviewing = session.phase == .review && Grader.completeKeys(session.keys, for: nums)
         let rightSet = Set(nums.compactMap { session.keys[$0]?.uppercased() })
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {

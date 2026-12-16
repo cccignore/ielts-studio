@@ -6,6 +6,9 @@ final class ExamSession {
     enum Phase { case answering, review }
 
     let unit: ExamUnit
+    let retest: RetestSpec?
+    private var attemptID = UUID().uuidString
+    private(set) var repeated = false
     let summary: UnitSummary?
     let document: ArticleDoc?
     var keys: [String: String]
@@ -30,7 +33,8 @@ final class ExamSession {
     /// 设成题号后，复盘页把题目栏滚到这题的复盘行（存笔记后用）
     var scrollToReview: String?
 
-    init(unit: ExamUnit, summary: UnitSummary?, keys: [String: String]) {
+    init(unit: ExamUnit, summary: UnitSummary?, keys: [String: String], retest: RetestSpec? = nil) {
+        self.retest = retest
         self.unit = unit
         self.summary = summary
         self.keys = keys
@@ -43,7 +47,7 @@ final class ExamSession {
     }
 
     var isListening: Bool { unit.isListening }
-    var hasKeys: Bool { !keys.isEmpty }
+    var hasKeys: Bool { Grader.completeKeys(keys, for: unit.questionNumbers) }
     var total: Int { unit.questionNumbers.count }
     var answeredCount: Int { unit.questionNumbers.filter { !(answers[$0] ?? "").trimmingCharacters(in: .whitespaces).isEmpty }.count }
     var correctCount: Int { outcomes.values.filter(\.isCorrect).count }
@@ -62,31 +66,31 @@ final class ExamSession {
     }
 
     func submit(store: StudyStore) {
-        let now = Date()
-        finishedAt = now
-        let list = Grader.grade(unit: unit, answers: answers, keys: keys)
-        outcomes = Dictionary(list.map { ($0.qNumber, $0) }, uniquingKeysWith: { a, _ in a })
+        guard phase == .answering else { return }
+        if retest != nil, store.attemptedUnits().contains(unit.id) { repeated = true }
+        finishedAt = Date()
         phase = .review
         showResult = true
-        if hasKeys {
-            store.saveAttempt(id: UUID().uuidString, unitId: unit.id, channel: unit.channel,
-                              title: summary?.title ?? unit.title, started: startedAt, finished: now, outcomes: list)
-        }
+        regrade(keys: keys, store: store)
     }
 
-    /// 答案后补：重新判分并写入记录
+    /// 补齐答案或更正答案时，沿用本次作答编号，避免多记一次交卷。
     func regrade(keys newKeys: [String: String], store: StudyStore) {
-        keys = newKeys
         guard phase == .review, let f = finishedAt else { return }
+        keys.merge(newKeys.filter { !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) { _, new in new }
         let list = Grader.grade(unit: unit, answers: answers, keys: keys)
         outcomes = Dictionary(list.map { ($0.qNumber, $0) }, uniquingKeysWith: { a, _ in a })
         if hasKeys {
-            store.saveAttempt(id: UUID().uuidString, unitId: unit.id, channel: unit.channel,
-                              title: summary?.title ?? unit.title, started: startedAt, finished: f, outcomes: list)
+            let label = retest == nil ? "" : (repeated ? "专项重练 · " : "新题复测 · ")
+            store.saveAttempt(id: attemptID, unitId: unit.id, channel: unit.channel,
+                              title: label + (summary?.title ?? unit.title), started: startedAt, finished: f,
+                              outcomes: list, retest: retest, repeated: repeated)
         }
     }
 
     func restart() {
+        attemptID = UUID().uuidString
+        repeated = true
         answers = [:]
         outcomes = [:]
         phase = .answering

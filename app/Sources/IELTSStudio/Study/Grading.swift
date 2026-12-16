@@ -7,7 +7,7 @@ struct QuestionOutcome: Hashable {
     var isCorrect: Bool
     var typeKey: String
     var typeName: String
-    var hasKey: Bool { !right.isEmpty }
+    var hasKey: Bool { !right.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 }
 
 /// 本地判分。标准答案里用 "|" 分隔多种可接受写法。
@@ -16,14 +16,19 @@ enum Grader {
         var t = s.lowercased()
         let map: [String: String] = ["’": "'", "‘": "'", "“": "\"", "”": "\"", "–": "-", "—": "-", "\u{00a0}": " "]
         for (k, v) in map { t = t.replacingOccurrences(of: k, with: v) }
-        t = t.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".,;:!?")))
-        t = t.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
-        return t
+        t = t.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Preserve leading decimal points (.5), interior punctuation and word boundaries.
+        while let last = t.last, ".,;:!?".contains(last) { t.removeLast() }
+        return t.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
     }
 
-    /// 去掉空格、连字符和句点后的宽松形式（check-in / check in）
-    static func loose(_ s: String) -> String {
-        normalize(s).filter { !" -.'".contains($0) }
+    /// Treat "check-in" and "check in" alike, but preserve signs, decimals and apostrophes.
+    private static func comparable(_ s: String) -> String {
+        normalize(s).replacingOccurrences(of: #"(?<=\p{L})-(?=\p{L})"#, with: " ", options: .regularExpression)
+    }
+
+    static func completeKeys(_ keys: [String: String], for numbers: [String]) -> Bool {
+        !numbers.isEmpty && numbers.allSatisfy { !(keys[$0] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     }
 
     /// 处理可选部分：答案里的 "(the) river" 同时接受 "the river" 和 "river"
@@ -42,10 +47,10 @@ enum Grader {
     }
 
     static func textMatches(user: String, key: String) -> Bool {
-        let u = normalize(user)
+        let u = comparable(user)
         guard !u.isEmpty else { return false }
         for v in variants(key) {
-            if normalize(v) == u || loose(v) == loose(user) { return true }
+            if comparable(v) == u { return true }
         }
         return false
     }
@@ -79,11 +84,11 @@ enum Grader {
             switch g.kind {
             case .multiple:
                 // 多选：几个题号共享一组正确选项，选中的字母只要在正确集合里就算对
-                let rightSet = Set(nums.compactMap { keys[$0]?.uppercased() })
+                var remaining = Set(nums.compactMap { keys[$0]?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() })
                 for n in nums {
-                    let u = (answers[n] ?? "").uppercased()
+                    let u = (answers[n] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
                     out.append(QuestionOutcome(qNumber: n, user: u, right: keys[n] ?? "",
-                                               isCorrect: !u.isEmpty && rightSet.contains(u),
+                                               isCorrect: !u.isEmpty && remaining.remove(u) != nil,
                                                typeKey: g.statKey, typeName: g.displayTypeName))
                 }
             case .fillBlank:

@@ -3,52 +3,126 @@ import SwiftUI
 struct TodayView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.openWindow) private var openWindow
-    @AppStorage("examDate") private var examDate: Double = Date().addingTimeInterval(60 * 86400).timeIntervalSince1970
+    @AppStorage("examDate") private var examDate: Double = 0
     @AppStorage("dailyListening") private var dailyListening = 2
     @AppStorage("dailyReading") private var dailyReading = 2
     @AppStorage("targetBand") private var targetBand = 7.0
+    @AppStorage("dailyWriting") private var dailyWriting = true
+    @AppStorage("dailySpeaking") private var dailySpeaking = false
+    @AppStorage("todayOverride") private var adjustment = Data()
+    @AppStorage("examStyle") private var examStyle = "cd"
 
-    @State private var listeningPlan: [UnitSummary] = []
-    @State private var readingPlan: [UnitSummary] = []
-    @State private var writingPick: UnitSummary?
-    @State private var doneToday: [AttemptRecord] = []
-    @State private var hotListening: [UnitSummary] = []
-    @State private var hotReading: [UnitSummary] = []
-    @State private var newUnits: [UnitSummary] = []
-    @State private var streak = 0
     @State private var estimate = SkillEstimate()
     @State private var speakingDone: [SpeakingRecord] = []
     @State private var speakingPick: SpeakingLaunch?
     @State private var speakingActive: SpeakingLaunch?
     @State private var hasKey: Bool?
 
+    @State private var now = Date()
+    @State private var day = DayProgress()
+    @State private var activity = DailyActivity()
+    @State private var warmupScore: Int?
+    @State private var weak: [CoachSnapshot.Skill] = []
+    @State private var listeningPlan: [DailyBank.Pick] = []
+    @State private var readingPlan: [DailyBank.Pick] = []
+    @State private var writingPick: DailyPlan.Essay?
+    @State private var catalog: DailyBank.Catalog?
+    private var hotListening: [UnitSummary] { catalog?.hot["listening"] ?? [] }
+    private var hotReading: [UnitSummary] { catalog?.hot["reading"] ?? [] }
+    private var newUnits: [UnitSummary] { catalog?.recent ?? [] }
+    private var hasBank: Bool { catalog != nil }
+    @State private var loading = true
+
+    private enum Panel: String, Identifiable {
+        case edit, wrong, vocab, warmup
+        var id: String { rawValue }
+    }
+    @State private var panel: Panel?
+    @State private var wrongQueue: [ReviewCard] = []
+    @State private var vocabQueue: [VocabItem] = []
+    @State private var panelDate = Date()
+
+    private var defaults: DailyGoals {
+        DailyGoals(listening: dailyListening, reading: dailyReading, writing: dailyWriting, speaking: dailySpeaking)
+    }
+    private var custom: DailyGoals? { DayOverride.goals(in: adjustment, on: now) }
+    private var goals: DailyGoals { custom ?? defaults }
+    private var target: Int { goals.total }
+    private var doneCount: Int { goals.completed(day: day, activity: activity) }
     private var daysLeft: Int {
         let cal = Calendar.current
-        return max(0, cal.dateComponents([.day], from: cal.startOfDay(for: Date()),
-                                         to: cal.startOfDay(for: Date(timeIntervalSince1970: examDate))).day ?? 0)
+        return cal.dateComponents([.day], from: cal.startOfDay(for: now),
+                                  to: cal.startOfDay(for: Date(timeIntervalSince1970: examDate))).day ?? 0
+    }
+
+    private struct LoadKey: Equatable {
+        let study: Int
+        let bank: Int
+        let reserved: Set<String>
+        let goals: DailyGoals
+        let style: String
+    }
+    private var loadKey: LoadKey {
+        LoadKey(study: app.revision, bank: app.bankRevision, reserved: app.openRetestUnits, goals: goals, style: examStyle)
     }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Metrics.sectionGap) {
                 hero
-                estimateSection
                 planSection
+                estimateSection
                 if !newUnits.isEmpty { newSection }
-                hotSection
+                if !hotListening.isEmpty || !hotReading.isEmpty { hotSection }
             }
             .pageContent()
         }
         .scrollEdgeEffectStyle(.soft, for: .top)
         .pageChrome("今日", tint: .indigo)
-        .onChange(of: "\(app.revision)-\(app.bankRevision)-\(dailyListening)-\(dailyReading)", initial: true) { load() }
-        .sheet(item: $speakingActive, onDismiss: load) { launch in
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refresh() }
+        .task(id: loadKey) { await load() }
+        .sheet(item: $speakingActive, onDismiss: refresh) { launch in
             SpeakingSessionSheet(launch: launch).environment(app)
         }
         .task {
-            let has = await Task.detached { Gemini.key() != nil }.value
-            hasKey = has
+            hasKey = await Task.detached { Gemini.key() != nil }.value
         }
+        .sheet(item: $panel, onDismiss: refresh) { selected in
+            switch selected {
+            case .edit:
+                TodayEditor(goals: goals, defaults: defaults) { value in
+                    adjustment = value.map { DayOverride(date: panelDate, goals: $0).encoded } ?? Data()
+                }
+            case .wrong:
+                ReviewSessionView(queue: wrongQueue) { panel = nil }
+                    .environment(app).frame(minWidth: 920, minHeight: 630)
+            case .vocab:
+                VocabReview(mode: .recall, queue: vocabQueue) { panel = nil }
+                    .environment(app).frame(width: 800, height: 580)
+            case .warmup:
+                DailyWarmupView(date: panelDate) { panel = nil }.environment(app)
+            }
+        }
+    }
+
+    private func refresh() {
+        now = Date()
+        app.refresh()
+    }
+
+    private func show(_ sheet: Panel) {
+        panelDate = Date()
+        switch sheet {
+        case .wrong:
+            wrongQueue = Array(app.study.dueCards().prefix(5))
+            guard !wrongQueue.isEmpty else { app.selection = .wrongBook; return }
+        case .vocab:
+            vocabQueue = VocabItem.reviewQueue(app.study.vocabItems(), limit: 10)
+            guard !vocabQueue.isEmpty else { app.selection = .vocab; return }
+        case .warmup, .edit: break
+        }
+        panel = sheet
     }
 
     // MARK: 头部
@@ -62,36 +136,41 @@ struct TodayView: View {
         }
     }
 
-    /// 听力、阅读各几篇，写作一篇，口语一次
-    private var target: Int { dailyListening + dailyReading + 2 }
-    private var doneCount: Int { min(target, doneToday.count + min(1, speakingDone.count)) }
-
     private var hero: some View {
         HStack(alignment: .center, spacing: 0) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(greeting).font(.callout).foregroundStyle(.secondary)
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text("距离考试").font(.system(size: 24, weight: .bold, design: .rounded))
-                    Text("\(daysLeft)")
-                        .font(.system(size: 46, weight: .heavy, design: .rounded))
-                        .foregroundStyle(LinearGradient(colors: [.indigo, .cyan], startPoint: .leading, endPoint: .trailing))
-                        .contentTransition(.numericText(value: Double(daysLeft)))
-                    Text("天").font(.system(size: 24, weight: .bold, design: .rounded))
+                if examDate == 0 {
+                    Text(now.formatted(.dateTime.month().day().weekday())).font(.title.bold())
+                    SettingsLink { Text("设置考试日期") }.buttonStyle(.link)
+                } else {
+                    if daysLeft > 0 {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text("距离考试")
+                            Text("\(daysLeft)")
+                                .font(.system(size: 44, weight: .heavy, design: .rounded))
+                                .foregroundStyle(LinearGradient(colors: [.indigo, .cyan], startPoint: .leading, endPoint: .trailing))
+                                .contentTransition(.numericText(value: Double(daysLeft)))
+                            Text("天")
+                        }.font(.system(size: 23, weight: .bold, design: .rounded))
+                    } else {
+                        Text(daysLeft == 0 ? "今天考试，加油！" : "考试日期已过").font(.title.bold())
+                    }
+                    Text(Date(timeIntervalSince1970: examDate).formatted(.dateTime.year().month().day().weekday()))
+                        .font(.caption).foregroundStyle(.secondary)
                 }
-                Text(Date(timeIntervalSince1970: examDate).formatted(.dateTime.year().month().day().weekday()))
-                    .font(.caption).foregroundStyle(.secondary)
             }
             Spacer(minLength: 20)
-            metric("连续学习", "\(streak)", unit: "天", color: .orange)
+            metric("连续学习", "\(activity.streak)", unit: "天", color: .orange)
             heroDivider
             metric("待复习错题", "\(app.dueCount)", unit: "题", color: .pink)
             heroDivider
-            metric("今日已做", "\(doneToday.count)", unit: "篇", color: .green)
+            metric("今日整篇", "\(day.completed)", unit: "篇", color: .green)
             heroDivider
             ZStack {
                 ProgressRing(value: Double(doneCount) / Double(max(target, 1)), color: .indigo, lineWidth: 7)
                 VStack(spacing: 0) {
-                    Text("\(doneCount)/\(target)").font(.system(size: 17, weight: .bold, design: .rounded)).monospacedDigit()
+                    Text(target == 0 ? "自由" : "\(doneCount)/\(target)").font(.system(size: 17, weight: .bold, design: .rounded)).monospacedDigit()
                     Text("今日任务").font(.system(size: 9)).foregroundStyle(.secondary)
                 }
             }
@@ -115,124 +194,219 @@ struct TodayView: View {
             }
             Text(title).font(.caption).foregroundStyle(color)
         }
-        .frame(width: 96)
+        .frame(width: 88)
     }
 
-    // MARK: 今日计划：四张等高卡片
+    // MARK: 今日计划
 
     private var planSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SectionHeader(title: "今日计划", subtitle: "按专辑顺序和热度挑还没做过的题")
-            // 同一行的玻璃卡片放进一个容器，合成一次（间距小于卡片间隔，不会融在一起）
-            GlassEffectContainer(spacing: 4) {
-                HStack(alignment: .top, spacing: Metrics.gap) {
-                    planColumn(title: "听力", channel: "listening", items: listeningPlan, symbol: "headphones")
-                    planColumn(title: "阅读", channel: "reading", items: readingPlan, symbol: "book.pages")
-                    writingCard
-                    speakingCard
-                    reviewCard
-                }
-                .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
-
-    private func planCard<Content: View>(_ title: String, symbol: String, tint: Color, note: String?,
-                                         @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Label(title, systemImage: symbol).font(.headline).foregroundStyle(tint)
-                Spacer()
-                if let note { Text(note).font(.caption).foregroundStyle(.secondary) }
-            }
-            content()
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .glassEffect(.regular.tint(tint.opacity(0.08)), in: .rect(cornerRadius: Metrics.corner))
-    }
-
-    private func planColumn(title: String, channel: String, items: [UnitSummary], symbol: String) -> some View {
-        let tint = Color.channel(channel)
-        let done = doneToday.filter { $0.channel == channel }
-        return planCard(title, symbol: symbol, tint: tint, note: "已完成 \(done.count)") {
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(done.prefix(3)) { a in
-                    HStack(spacing: 8) {
-                        Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.correct)
-                        Text(a.title).lineLimit(1).strikethrough(color: .secondary).foregroundStyle(.secondary)
-                        Spacer(minLength: 4)
-                        Text("\(a.correct)/\(a.total)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                    }
-                }
-                if items.isEmpty && done.isEmpty {
-                    Text("题目同步完成后会出现在这里").font(.callout).foregroundStyle(.secondary)
-                }
-                ForEach(items) { u in
-                    Button { openWindow(id: "exam", value: u.id) } label: {
-                        HStack(spacing: 10) {
-                            PartBadge(part: u.partNo, tint: tint)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(u.title).lineLimit(1)
-                                if let zh = u.titleZh { Text(zh).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
-                            }
-                            Spacer(minLength: 4)
-                            Image(systemName: "play.circle.fill").font(.title3).foregroundStyle(tint.gradient)
-                        }
-                        .contentShape(.rect)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-        }
-    }
-
-    private var writingCard: some View {
-        planCard("写作", symbol: "pencil.and.scribble", tint: .channel("writing"),
-                 note: writingPick.map { $0.taskType?.hasPrefix("task1") == true ? "小作文 · 20 分钟" : "大作文 · 40 分钟" }) {
-            VStack(alignment: .leading, spacing: 10) {
-                if let w = writingPick {
-                    Text(w.title).font(.callout.weight(.medium)).lineLimit(2)
-                    if let zh = w.titleZh { Text(zh).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
-                    Spacer(minLength: 0)
-                    Button { openWindow(id: "writing", value: w.id) } label: { Label("写这一篇", systemImage: "square.and.pencil") }
-                        .buttonStyle(.glass)
-                } else {
-                    Text("写作题同步后会推荐一题").font(.callout).foregroundStyle(.secondary)
-                }
-            }
-            .frame(maxHeight: .infinity, alignment: .topLeading)
-        }
-    }
-
-    /// 口语：周日完整模考，其余日子 Part 1、2、3 轮流；题目从题库里挑没练过的，一天之内不变
-    private var speakingCard: some View {
-        planCard("口语", symbol: "mic", tint: .speaking,
-                 note: speakingDone.isEmpty ? speakingPick?.mode.title : "已完成 \(speakingDone.count)") {
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(speakingDone.prefix(2)) { r in
-                    HStack(spacing: 8) {
-                        Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.correct)
-                        Text(r.mode.title).strikethrough(color: .secondary).foregroundStyle(.secondary)
-                        Spacer(minLength: 4)
-                        if let o = r.report?.overall {
-                            Text(String(format: "%.1f", o)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                if hasKey == false {
-                    Text("先在设置 › AI 口语 里填 Gemini API key").font(.callout).foregroundStyle(.secondary)
-                } else if let p = speakingPick {
-                    Text(p.summary.isEmpty ? p.mode.subtitle : p.summary)
-                        .font(.callout.weight(.medium)).lineLimit(3)
-                    Spacer(minLength: 0)
-                    Button { speakingActive = p } label: {
-                        Label(speakingDone.isEmpty ? "开始" : "再练一次", systemImage: "mic.fill")
-                    }
+        VStack(alignment: .leading, spacing: 14) {
+            SectionHeader(title: "今日计划", subtitle: custom == nil ? "弱项优先 · 近 30 天" : "已临时调整 · 明天恢复默认") {
+                Button { show(.edit) } label: { Label("调整今天", systemImage: "slider.horizontal.3") }
                     .buttonStyle(.glass)
+            }
+            if loading {
+                ProgressView("正在选题…").frame(maxWidth: .infinity, minHeight: 92)
+            } else {
+                suggestion
+            }
+            HStack(alignment: .top, spacing: Metrics.gap) {
+                GlassCard {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text("计划进度").font(.headline)
+                        if target == 0 {
+                            Text("今天自由练习，学习记录照常保存。").foregroundStyle(.secondary)
+                        }
+                        if goals.listening > 0 {
+                            subject(.listening, count: goals.listening, picks: listeningPlan)
+                        }
+                        if goals.reading > 0 {
+                            subject(.reading, count: goals.reading, picks: readingPlan)
+                        }
+                        if goals.writing {
+                            goalLine(.writing, done: day.writingCount, target: 1)
+                            if let essay = writingPick, day.writingCount == 0 {
+                                practice(essay.unit, note: writingNote(essay), focus: essay.resume)
+                            }
+                        }
+                        if goals.speaking {
+                            goalLine(.speaking, done: activity.speakingCount, target: 1)
+                            speakingPlan
+                        }
+                        if !loading && missingMaterials {
+                            Divider()
+                            HStack {
+                                Text(hasBank ? "部分目标缺少可练的新题。" : "同步题库后，这里会按目标推荐整篇练习。")
+                                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                Spacer()
+                                Button("题库同步") { app.selection = .sync }.buttonStyle(.glass)
+                            }
+                        }
+                    }
+                }
+                reviewCard.frame(width: 280)
+            }
+            if !extraActivity.isEmpty {
+                Text("今天还完成了 " + extraActivity).font(.callout).foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+            }
+        }
+    }
+
+    private var missingMaterials: Bool {
+        day.attempts.filter { $0.channel == "listening" }.count + listeningPlan.count < goals.listening ||
+        day.attempts.filter { $0.channel == "reading" }.count + readingPlan.count < goals.reading ||
+        (goals.writing && day.writingCount == 0 && writingPick == nil)
+    }
+
+    private var extraActivity: String {
+        var items = [String]()
+        if activity.wrongCount > 0 { items.append("错题 \(activity.wrongCount) 道") }
+        if activity.vocabCount > 0 { items.append("单词 \(activity.vocabCount) 个") }
+        if activity.spellCount > 0 { items.append("拼写 \(activity.spellCount) 个") }
+        if activity.dictationCount > 0 { items.append("听写 \(activity.dictationCount) 句") }
+        if activity.retestCount > 0 { items.append("复测 \(activity.retestCount) 篇") }
+        if !goals.speaking && activity.speakingCount > 0 { items.append("口语 \(activity.speakingCount) 次") }
+        return items.joined(separator: "  ·  ")
+    }
+
+    @ViewBuilder private var suggestion: some View {
+        if let (skill, pick) = DailyPlan.focus(weak, picks: listeningPlan + readingPlan) {
+            let cause = skill.causes.sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }.first
+            let reason = "近 30 天首答 \(skill.total - skill.missed)/\(skill.total)" + (cause.map { " · 已标错因「\($0.key)」" } ?? "")
+            next("优先练习 · " + skill.title, pick.unit.title, reason, "开始整篇", symbol: "scope") {
+                openWindow(id: "exam", value: pick.id)
+            }
+        } else if let essay = writingPick, essay.resume {
+            essayAction(essay)
+        } else if app.dueCount > 0 && activity.wrongCount == 0 && hasBank {
+            next("到期复习", "先复习 \(min(5, app.dueCount)) 道错题", "按到期顺序复习，单独记录进度。", "复习错题", symbol: "arrow.triangle.2.circlepath") {
+                show(.wrong)
+            }
+        } else if let pick = listeningPlan.first ?? readingPlan.first {
+            let title = pick.unit.channel == "listening" ? "听力" : "阅读"
+            next("下一篇 · " + title, pick.unit.title, "按专辑和热度挑选 · " + pick.reason, "开始整篇", symbol: pick.unit.channel == "listening" ? "headphones" : "book.pages") {
+                openWindow(id: "exam", value: pick.id)
+            }
+        } else if let essay = writingPick {
+            essayAction(essay)
+        } else if goals.speaking && activity.speakingCount == 0 {
+            if let pick = speakingPick, hasKey == true {
+                next("今日口语", pick.mode.title, pick.summary.isEmpty ? pick.mode.subtitle : pick.summary,
+                     "开始口语", symbol: "mic") { speakingActive = pick }
+            } else {
+                next("今日口语", "完成一次口语练习", "进入口语页选择话题并检查语音设置。", "去练口语", symbol: "mic") {
+                    app.selection = .speaking
                 }
             }
-            .frame(maxHeight: .infinity, alignment: .topLeading)
+        } else if app.vocabDue > 0 && activity.vocabCount == 0 {
+            next("到期复习", "回想 \(min(10, app.vocabDue)) 个单词", "结合收词时的原句，先回忆，再核对。", "开始认词", symbol: "character.book.closed") {
+                show(.vocab)
+            }
+        } else {
+            let completed = target > 0 && doneCount >= target
+            let label = completed ? "今日目标已完成 · 选做" : "阅读热身 · 约 5 分钟"
+            let detail = warmupScore.map { "首答 \($0)/3 · 已计入连续学习，热身单独计分。" } ?? "3 道原创判断题 · 附中文解析 · 不占整篇目标"
+            next(label, DailyWarmup.forDay(now).title, detail, warmupScore == nil ? "开始热身" : "回顾解析", symbol: completed ? "checkmark.seal" : "book.pages") {
+                show(.warmup)
+            }
+        }
+    }
+
+    private func writingNote(_ essay: DailyPlan.Essay) -> String {
+        essay.label + (essay.resume ? " · 上次未写完" : " · \(essay.minutes) 分钟")
+    }
+
+    private func essayAction(_ essay: DailyPlan.Essay) -> some View {
+        next("今日写作", essay.unit.title, writingNote(essay), essay.resume ? "继续草稿" : "开始写作", symbol: "square.and.pencil") {
+            openWindow(id: "writing", value: essay.unit.id)
+        }
+    }
+
+    private func next(_ label: String, _ title: String, _ detail: String, _ button: String, symbol: String,
+                      action: @escaping () -> Void) -> some View {
+        GlassCard(tint: .indigo) {
+            HStack(spacing: 16) {
+                Image(systemName: symbol).font(.title2.weight(.medium)).foregroundStyle(.white)
+                    .frame(width: 44, height: 44).background(.indigo.gradient, in: .rect(cornerRadius: 13))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(label).font(.callout.weight(.semibold)).foregroundStyle(.indigo)
+                    Text(title).font(.title2.bold()).lineLimit(2)
+                    Text(detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 4)
+                Button(button, action: action).buttonStyle(.glassProminent).tint(.indigo).controlSize(.large)
+            }
+        }
+    }
+
+    private func goalLine(_ item: SidebarItem, done: Int, target: Int) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: item.symbol).foregroundStyle(item == .speaking ? Color.speaking : .channel(item.rawValue)).frame(width: 20)
+            Text(item.title).font(.body.weight(.medium))
+            ProgressView(value: Double(min(done, target)), total: Double(target))
+                .tint(item == .speaking ? Color.speaking : .channel(item.rawValue)).padding(.horizontal, 8)
+            Text("\(done)/\(target) \(item == .speaking ? "次" : "篇")").monospacedDigit().foregroundStyle(.secondary)
+            if done >= target { Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.correct) }
+        }.contentShape(.rect)
+    }
+
+    private func subject(_ item: SidebarItem, count: Int, picks: [DailyBank.Pick]) -> some View {
+        let done = day.attempts.filter { $0.channel == item.rawValue }
+        return VStack(spacing: 10) {
+            goalLine(item, done: done.count, target: count)
+            ForEach(done.prefix(3)) { attempt in
+                HStack {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.correct)
+                    Text(attempt.title).lineLimit(1)
+                    Spacer()
+                    Text("\(attempt.correct)/\(attempt.total)").monospacedDigit()
+                }.font(.callout).foregroundStyle(.secondary)
+            }
+            ForEach(picks) { pick in
+                practice(pick.unit, note: pick.reason, focus: pick.focus)
+            }
+        }
+    }
+
+    private func practice(_ unit: UnitSummary, note: String, focus: Bool) -> some View {
+        let tint = Color.channel(unit.channel)
+        return Button { openWindow(id: unit.channel == "writing" ? "writing" : "exam", value: unit.id) } label: {
+            HStack(spacing: 10) {
+                if focus { Image(systemName: "scope").foregroundStyle(tint).frame(width: 20) }
+                else { PartBadge(part: unit.partNo, tint: tint) }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(unit.title).lineLimit(1)
+                    Text(note).font(.caption).foregroundStyle(focus ? Color.indigo : Color.secondary).lineLimit(2)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "play.circle.fill").font(.title3).foregroundStyle(tint.gradient)
+            }.contentShape(.rect)
+        }.buttonStyle(.plain).help(unit.titleZh ?? unit.title)
+    }
+
+    private var speakingPlan: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(speakingDone.prefix(2)) { r in
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.correct)
+                    Text(r.mode.title).strikethrough(color: .secondary).foregroundStyle(.secondary)
+                    Spacer(minLength: 4)
+                    if let o = r.report?.overall {
+                        Text(String(format: "%.1f", o)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            if hasKey == false {
+                SettingsLink { Text("设置 Gemini API key") }.buttonStyle(.link)
+            } else if hasKey == true, let p = speakingPick {
+                Text(p.mode.title + " · " + (p.summary.isEmpty ? p.mode.subtitle : p.summary))
+                    .font(.callout.weight(.medium)).lineLimit(3)
+                Button { speakingActive = p } label: {
+                    Label(speakingDone.isEmpty ? "开始" : "再练一次", systemImage: "mic.fill")
+                }
+                .buttonStyle(.glass)
+            }
         }
     }
 
@@ -326,32 +500,47 @@ struct TodayView: View {
     }
 
     private var reviewCard: some View {
-        planCard("复习", symbol: "arrow.triangle.2.circlepath", tint: .pink, note: nil) {
-            VStack(alignment: .leading, spacing: 10) {
-                reviewLine("错题", count: app.dueCount, symbol: "xmark.seal") { app.selection = .wrongBook }
-                reviewLine("单词", count: app.vocabDue, symbol: "character.book.closed") { app.selection = .vocab }
-                Spacer(minLength: 0)
-                Text(app.dueCount + app.vocabDue == 0 ? "今天没有到期的复习" : "先复习再做新题，记得更牢")
-                    .font(.caption).foregroundStyle(.secondary)
+        GlassCard {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("复习与加练").font(.headline)
+                shortcut(.wrongBook, app.dueCount > 0 ? "\(app.dueCount) 题到期" : "无到期") { show(.wrong) }
+                shortcut(.vocab, app.vocabDue > 0 ? "\(app.vocabDue) 词到期" : "无到期") { show(.vocab) }
+                if !listeningPlan.isEmpty || !readingPlan.isEmpty || writingPick != nil ||
+                    (goals.speaking && activity.speakingCount == 0) ||
+                    (app.dueCount > 0 && activity.wrongCount == 0 && hasBank) ||
+                    (app.vocabDue > 0 && activity.vocabCount == 0) {
+                    shortcut(.reading, warmupScore.map { "首答 \($0)/3" } ?? "3 道题", title: "阅读热身") { show(.warmup) }
+                }
+                Divider()
+                if !goals.speaking {
+                    Label("口语加练", systemImage: "mic").foregroundStyle(Color.speaking)
+                    speakingPlan
+                    Divider()
+                }
+                shortcut(.coach, "查看分析") { app.selection = .coach }
+                if let skill = weak.first, hasBank {
+                    Text("\(skill.title) · 首答 \(skill.total - skill.missed)/\(skill.total)")
+                        .font(.callout).foregroundStyle(.secondary)
+                    Button("同题型新题复测") { openWindow(id: "retest", value: RetestSpec(skill: skill, days: 30)) }
+                        .buttonStyle(.glass)
+                } else {
+                    Text("按近 30 天首答选题。每种题型至少做过 5 道、错过 2 道且正确率低于 80% 时优先推荐。")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
             }
-            .frame(maxHeight: .infinity, alignment: .topLeading)
         }
     }
 
-    private func reviewLine(_ title: String, count: Int, symbol: String, action: @escaping () -> Void) -> some View {
+    private func shortcut(_ item: SidebarItem, _ detail: String, title: String? = nil, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 10) {
-                Image(systemName: symbol).foregroundStyle(.pink).frame(width: 20)
-                Text(title)
+            HStack(spacing: 8) {
+                Image(systemName: item.symbol).foregroundStyle(.indigo).frame(width: 20)
+                Text(title ?? item.title)
                 Spacer()
-                Text(count == 0 ? "无" : "\(count) 个到期")
-                    .font(.callout.monospacedDigit())
-                    .foregroundStyle(count == 0 ? AnyShapeStyle(.secondary) : AnyShapeStyle(Color.pink))
+                Text(detail).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
                 Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
-            }
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
+            }.contentShape(.rect)
+        }.buttonStyle(.plain)
     }
 
     // MARK: 新题
@@ -376,8 +565,8 @@ struct TodayView: View {
         VStack(alignment: .leading, spacing: 12) {
             SectionHeader(title: "7 天热榜", subtitle: "最近大家都在做的题")
             HStack(alignment: .top, spacing: Metrics.gap) {
-                hotColumn("听力", rows: hotListening, tint: .channel("listening"))
-                hotColumn("阅读", rows: hotReading, tint: .channel("reading"))
+                if !hotListening.isEmpty { hotColumn("听力", rows: hotListening, tint: .channel("listening")) }
+                if !hotReading.isEmpty { hotColumn("阅读", rows: hotReading, tint: .channel("reading")) }
             }
         }
     }
@@ -387,7 +576,6 @@ struct TodayView: View {
             Label(title, systemImage: title == "听力" ? "headphones" : "book.pages")
                 .font(.headline).foregroundStyle(tint).padding(.leading, 4)
             ListPanel {
-                if rows.isEmpty { Text("暂无数据").foregroundStyle(.secondary).padding(14) }
                 ForEach(Array(rows.enumerated()), id: \.element.id) { i, u in
                     if i > 0 { RowDivider(inset: 90) }
                     UnitRow(unit: u, progress: app.progress[u.id], tint: tint, rank: i + 1) {
@@ -397,35 +585,6 @@ struct TodayView: View {
             }
         }
         .frame(maxWidth: .infinity)
-    }
-
-    // MARK: 数据
-
-    private func load() {
-        let cal = Calendar.current
-        doneToday = app.study.recentAttempts(limit: 50).filter { cal.isDateInToday($0.startedAt) }
-        streak = app.study.streak()
-        estimate = app.study.skillEstimate()
-        speakingDone = app.study.speakingToday()
-        // 今天练过之后换一组题，种子跟着练习次数变
-        speakingPick = SpeakingLaunch.make(todaySpeakingMode, study: app.study,
-                                           seed: SpeakingPlanner.todaySeed &+ UInt64(speakingDone.count))
-        let progress = app.progress
-        listeningPlan = plan(channel: "listening", count: dailyListening - doneToday.filter { $0.channel == "listening" }.count, progress: progress)
-        readingPlan = plan(channel: "reading", count: dailyReading - doneToday.filter { $0.channel == "reading" }.count, progress: progress)
-        prefetchAudio(listeningPlan)
-        let done = app.study.writingDone()
-        let writing = app.bank.units(channel: "writing").filter { $0.hasContent && !done.contains($0.id) }
-        let wantTask1 = cal.component(.day, from: Date()) % 2 == 0
-        writingPick = writing.first { ($0.taskType?.hasPrefix("task1") ?? false) == wantTask1 } ?? writing.first
-        hotListening = app.bank.hotRows(channel: "listening").sorted { ($0.heat ?? 0) > ($1.heat ?? 0) }
-            .prefix(8).compactMap { app.bank.unit($0.id) }
-        hotReading = app.bank.hotRows(channel: "reading").sorted { ($0.heat ?? 0) > ($1.heat ?? 0) }
-            .prefix(8).compactMap { app.bank.unit($0.id) }
-        newUnits = (app.bank.units(channel: "listening") + app.bank.units(channel: "reading"))
-            .filter { $0.isNew && $0.hasContent }
-            .sorted { $0.id > $1.id }
-            .prefix(12).map { $0 }
     }
 
     /// 今日计划里的听力提前把录音下载到本地，打开就能播，机考模式也不用再等
@@ -440,22 +599,47 @@ struct TodayView: View {
         }
     }
 
-    /// 按专辑顺序（当月高频优先）+ 热度，挑还没做过的题
-    private func plan(channel: String, count: Int, progress: [String: UnitProgress]) -> [UnitSummary] {
-        guard count > 0 else { return [] }
-        var seen = Set<String>()
-        var picked: [UnitSummary] = []
-        let albums = app.bank.albums().filter { $0.kind == "album" && $0.channel == channel }
-        for a in albums {
-            let candidates = app.bank.units(inAlbum: a.id)
-                .filter { $0.hasContent && progress[$0.id] == nil && !seen.contains($0.id) }
-                .sorted { ($0.heat ?? 0) > ($1.heat ?? 0) }
-            for u in candidates where picked.count < count {
-                picked.append(u)
-                seen.insert(u.id)
+    private func load() async {
+        let date = Date()
+        now = date
+        day = app.study.dayProgress(on: date)
+        warmupScore = app.study.warmupScore(on: date)
+        activity = app.study.dailyActivity(on: date)
+        estimate = app.study.skillEstimate()
+        speakingDone = app.study.speakingToday().filter { record in
+            (record.report?.overall ?? 0) > 0 || record.turns.contains {
+                $0.role == "candidate" && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             }
-            if picked.count >= count { break }
         }
-        return picked
+        speakingPick = SpeakingLaunch.make(todaySpeakingMode, study: app.study,
+                                            seed: SpeakingPlanner.todaySeed &+ UInt64(activity.speakingCount))
+        weak = DailyPlan.priorities((try? CoachSnapshot.read(store: app.study, days: 30, now: date).skills) ?? [])
+        loading = true
+        if catalog?.revision != app.bankRevision {
+            let fresh = await DailyBank.catalog(revision: app.bankRevision)
+            guard !Task.isCancelled else { return }
+            catalog = fresh
+        }
+        let leftListening = goals.listening - day.attempts.filter { $0.channel == "listening" }.count
+        let leftReading = goals.reading - day.attempts.filter { $0.channel == "reading" }.count
+        writingPick = hasBank && goals.writing && day.writingCount == 0
+            ? DailyPlan.essay(catalog?.choices["writing"] ?? [], drafts: activity.writingDrafts,
+                              done: app.study.writingDone(), on: date)
+            : nil
+        let exclude = app.study.attemptedUnits().union(app.openRetestUnits)
+        func candidates(_ channel: String) -> [UnitSummary] {
+            catalog?.choices[channel]?.filter { !exclude.contains($0.id) } ?? []
+        }
+        let hear = leftListening > 0 ? candidates("listening") : []
+        let read = leftReading > 0 ? candidates("reading") : []
+        let priorities = weak
+        async let listening = DailyBank.recommendations(channel: "listening", candidates: hear, weak: priorities, limit: leftListening)
+        async let reading = DailyBank.recommendations(channel: "reading", candidates: read, weak: priorities, limit: leftReading)
+        let picks = await (listening, reading)
+        guard !Task.isCancelled else { return }
+        listeningPlan = picks.0
+        readingPlan = picks.1
+        prefetchAudio(listeningPlan.map(\.unit))
+        loading = false
     }
 }

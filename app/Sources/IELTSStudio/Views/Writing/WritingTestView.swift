@@ -140,7 +140,12 @@ struct WritingExamView: View {
                 begin(resume: false)
             }
         }
-        .onDisappear { saveAll(done: test.phase == .review) }
+        .onDisappear {
+            if test.phase == .answering {
+                saveAll(done: false)
+                app.refresh()
+            }
+        }
         .alert("提交作文？", isPresented: $showSubmit) {
             Button("提交") { submit() }
             Button("继续写", role: .cancel) {}

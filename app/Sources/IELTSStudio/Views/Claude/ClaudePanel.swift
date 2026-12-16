@@ -1,11 +1,12 @@
 import SwiftUI
 
-/// 复盘侧边栏：针对这篇题问 Claude。第一问会带上原文、题目、作答和解析。
+/// 复盘侧边栏：针对这篇题问 AI。第一问会带上原文、题目、作答和解析。
 struct ClaudePanel: View {
     let session: ExamSession
     let title: String
     @Binding var draft: String
     @Environment(AppModel.self) private var app
+    @AppStorage("explanationProvider") private var provider = TutorProvider.claude
     @State private var chat: ClaudeChat?
     @State private var status: ClaudeCLI.Status?
     @State private var checking = false
@@ -22,14 +23,18 @@ struct ClaudePanel: View {
             if let chat, !chat.busy { quickActions }
             input
         }
-        .task {
-            if chat == nil { chat = ClaudeChat(unitId: session.unit.id, store: app.study) }
+        .task(id: provider.rawValue + ":" + session.unit.id) {
+            chat?.stop()
+            status = nil
+            chat = ClaudeChat(unitId: session.unit.id, store: app.study, provider: provider)
             await checkStatus()
+            guard !Task.isCancelled else { return }
             // 调试用：启动参数 -claudeAsk <问题>，打开后自动发一问
             if let q = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["claudeAsk"] as? String {
                 send(q)
             }
         }
+        .onDisappear { chat?.stop() }
         .onChange(of: draft) { _, v in if !v.isEmpty { focused = true } }
     }
 
@@ -38,14 +43,13 @@ struct ClaudePanel: View {
     private var header: some View {
         HStack(spacing: 8) {
             Image(systemName: "sparkles").foregroundStyle(tint)
-            Text("问 Claude").font(.headline)
-            Text(ClaudeCLI.model).font(.caption).foregroundStyle(.secondary)
-                .padding(.horizontal, 6).padding(.vertical, 2)
-                .background(.quaternary, in: .capsule)
+            Text("AI 讲题").font(.headline)
+            TutorPicker(selection: $provider)
+                .disabled(chat?.busy == true)
             Spacer()
             Menu {
-                Button("清空这篇的对话", role: .destructive) { chat?.clear() }
-                    .disabled(chat?.messages.isEmpty ?? true)
+                Button("清空当前 AI 的对话", role: .destructive) { chat?.clear() }
+                    .disabled(chat?.busy == true || (chat?.messages.isEmpty ?? true))
                 Button("重新检查登录") { Task { await checkStatus() } }
             } label: { Image(systemName: "ellipsis.circle") }
                 .menuStyle(.borderlessButton)
@@ -91,7 +95,7 @@ struct ClaudePanel: View {
     private var intro: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("读完原文和解析，还有哪里没懂就问。").font(.callout)
-            Text("Claude 能看到这篇的原文、题目、你的答案、标准答案和官方解析。也可以在原文里选中句子，右键“问 Claude”。回答下面可以存为题目笔记，或把加粗的词组收进单词本。")
+            Text("提问时，原文、题目、作答和解析会发给所选 AI。切换后各自保留对话。也可以在原文里选中句子，右键“问 AI”。回答下面可以存为题目笔记，或把加粗的词组收进单词本。")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .padding(12)
@@ -193,14 +197,30 @@ struct ClaudePanel: View {
 
     private func send(_ text: String) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty, let chat, !chat.busy else { return }
+        guard !t.isEmpty, let chat, chat.provider == provider, !chat.busy else { return }
         draft = ""
         chat.send(t) { ClaudeContext.build(session, title: title) }
     }
 
     private func checkStatus() async {
         checking = true
-        status = await ClaudeCLI.status()
+        let selected = provider
+        let result = await selected.status()
+        guard !Task.isCancelled, selected == provider else { return }
+        status = result
         checking = false
+    }
+}
+
+struct TutorPicker: View {
+    @Binding var selection: TutorProvider
+    var body: some View {
+        Picker("AI 服务", selection: $selection) {
+            ForEach(TutorProvider.allCases) { Text($0.title).tag($0) }
+        }
+        .labelsHidden()
+        .pickerStyle(.menu)
+        .fixedSize()
+        .help("选择本机 CLI，各自保留对话记录")
     }
 }

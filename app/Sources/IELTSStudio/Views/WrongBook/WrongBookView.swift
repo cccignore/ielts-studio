@@ -143,6 +143,7 @@ struct ReviewSessionView: View {
     @State private var session: ExamSession?
     @State private var checked = false
     @State private var correctCount = 0
+    @State private var skipped = 0
     @State private var audio = AudioController()
     @State private var loadedAudioFor = ""
 
@@ -201,12 +202,16 @@ struct ReviewSessionView: View {
                     Image(systemName: "party.popper.fill").font(.system(size: 54)).foregroundStyle(.pink.gradient)
                         .symbolEffect(.bounce, options: .repeat(2))
                     Text("复习完成").font(.title.weight(.bold))
-                    Text("答对 \(correctCount) / \(queue.count)").foregroundStyle(.secondary)
+                    Text("答对 \(correctCount) / \(queue.count - skipped)").foregroundStyle(.secondary)
+                    if skipped > 0 { Text("跳过 \(skipped) 道缺少题目或答案的题目").foregroundStyle(.secondary) }
                     Button("关闭") { close() }.buttonStyle(.glassProminent).tint(.pink)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                VStack(spacing: 12) {
+                    Text("本机缺少这道题或标准答案").font(.headline)
+                    Button("跳过，不计分") { skipped += 1; next() }.buttonStyle(.glass)
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .background(AmbientBackground(tint: .pink))
@@ -260,6 +265,9 @@ struct ReviewSessionView: View {
         checked = false
         guard let card, let unit = app.bank.loadExam(card.unitId) else { session = nil; return }
         let s = ExamSession(unit: unit, summary: app.bank.unit(card.unitId), keys: app.bank.answerKeys(card.unitId))
+        guard let group = unit.groups.first(where: { $0.questionNumbers.contains(card.qNumber) }),
+              Grader.completeKeys(s.keys, for: group.kind == .multiple ? group.questionNumbers : [card.qNumber])
+        else { session = nil; return }
         s.causes = app.study.causes(unitId: card.unitId)
         s.notes = app.study.questionNotes(unitId: card.unitId)
         session = s

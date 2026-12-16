@@ -24,6 +24,7 @@ struct RootView: View {
                 }
                 Section("复盘") {
                     row(.wrongBook, badge: app.dueCount)
+                    row(.coach)
                     row(.stats)
                 }
                 Section("题库") {
@@ -95,6 +96,7 @@ private struct PageHost: View {
         case .dictation: DictationView()
         case .vocab: VocabView()
         case .wrongBook: WrongBookView()
+        case .coach: CoachView()
         case .stats: StatsView()
         case .sync: SyncView()
         }
@@ -109,18 +111,23 @@ struct SidebarSyncBadge: View {
     var body: some View {
         let s = app.sync.status
         let total = s.units.filter { $0.key != "writing" }.values.reduce(0, +)
+        let syncing = app.sync.isRunning || s.runningSince != nil
+        let empty = s.units.values.reduce(0, +) == 0
+        let needsContent = s.content < s.units.values.reduce(0, +)
+        let label = syncing ? "正在同步…" : (empty ? "题库为空" : (needsContent || s.answers < total ? "部分已同步" : "题库已同步"))
+        let icon = syncing ? "arrow.triangle.2.circlepath" : (empty ? "tray" : (needsContent || s.answers < total ? "arrow.down" : "checkmark"))
         HStack(spacing: 10) {
             ZStack {
                 ProgressRing(value: total == 0 ? 0 : Double(s.answers) / Double(total), color: .correct, lineWidth: 4)
                     .frame(width: 26, height: 26)
-                Image(systemName: app.sync.isRunning || s.runningSince != nil ? "arrow.triangle.2.circlepath" : "checkmark")
+                Image(systemName: icon)
                     .font(.system(size: 10, weight: .bold))
                     .symbolEffect(.rotate, options: .repeating, isActive: app.sync.isRunning || s.runningSince != nil)
             }
             VStack(alignment: .leading, spacing: 1) {
-                Text(s.runningSince != nil || app.sync.isRunning ? "正在同步…" : "题库已同步")
+                Text(label)
                     .font(.caption.weight(.semibold))
-                Text("答案 \(s.answers)/\(total)")
+                Text(empty ? "查看同步选项" : "答案 \(s.answers)/\(total)")
                     .font(.caption2).foregroundStyle(.secondary)
                     .contentTransition(.numericText())
             }

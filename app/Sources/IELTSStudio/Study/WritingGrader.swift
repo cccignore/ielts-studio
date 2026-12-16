@@ -16,7 +16,7 @@ final class WritingGrader {
     var review: WritingReview?
     /// 图表图片没能发给 Claude 时提示
     var imageMissing = false
-    private let runner = ClaudeProcess()
+    private let runner = TutorProcess()
 
     init(unitId: String, isTask1: Bool, store: StudyStore) {
         self.unitId = unitId

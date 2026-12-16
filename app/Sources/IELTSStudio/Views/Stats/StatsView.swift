@@ -14,7 +14,10 @@ struct StatsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Metrics.sectionGap) {
-                PageHeader(title: "统计", subtitle: "做题量、正确率、题型弱项和失分原因", symbol: "chart.bar.xaxis", tint: .teal)
+                PageHeader(title: "统计", subtitle: "做题量、正确率、题型弱项和失分原因", symbol: "chart.bar.xaxis", tint: .teal) {
+                    Button { app.selection = .coach } label: { Label("弱项提升", systemImage: "scope") }
+                        .buttonStyle(.glass)
+                }
                 kpis
                 HStack(alignment: .top, spacing: 16) {
                     activityChart

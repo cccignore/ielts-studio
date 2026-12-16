@@ -13,6 +13,7 @@ let package = Package(
             path: "Sources/IELTSStudio",
             swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: [.linkedLibrary("sqlite3")]
-        )
+        ),
+        .testTarget(name: "TutorTests", dependencies: ["IELTSStudio"], swiftSettings: [.swiftLanguageMode(.v5)])
     ]
 )

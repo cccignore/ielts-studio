@@ -129,6 +129,11 @@ final class BankStore {
 
     init() { reopen() }
 
+    /// A separate connection for building recommendations off the main thread.
+    init(readOnlyAt path: String) throws {
+        db = try SQLiteDB(path: path, readOnly: true)
+    }
+
     func reopen() {
         unitsCache = [:]
         openedIdentity = Self.fileIdentity()

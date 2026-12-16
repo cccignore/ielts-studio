@@ -3,7 +3,7 @@ import Foundation
 import SwiftUI
 
 enum SidebarItem: String, Hashable, CaseIterable, Identifiable {
-    case today, listening, reading, writing, speaking, mock, dictation, vocab, wrongBook, stats, sync
+    case today, listening, reading, writing, speaking, mock, dictation, vocab, wrongBook, stats, coach, sync
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -16,6 +16,7 @@ enum SidebarItem: String, Hashable, CaseIterable, Identifiable {
         case .dictation: return "逐句听写"
         case .vocab: return "单词本"
         case .wrongBook: return "错题本"
+        case .coach: return "弱项提升"
         case .stats: return "统计"
         case .sync: return "题库同步"
         }
@@ -31,6 +32,7 @@ enum SidebarItem: String, Hashable, CaseIterable, Identifiable {
         case .dictation: return "waveform.and.mic"
         case .vocab: return "character.book.closed"
         case .wrongBook: return "arrow.triangle.2.circlepath"
+        case .coach: return "scope"
         case .stats: return "chart.bar.xaxis"
         case .sync: return "arrow.down.circle"
         }
@@ -50,6 +52,7 @@ final class AppModel {
     var revision = 0
     var bankRevision = 0
 
+    var openRetestUnits = Set<String>()
     var progress: [String: UnitProgress] = [:]
     var dueCount = 0
     /// 单词本里今天到期的词

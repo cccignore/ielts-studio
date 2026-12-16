@@ -185,9 +185,11 @@ struct SyncView: View {
 
 struct SettingsView: View {
     @Environment(AppModel.self) private var app
-    @AppStorage("examDate") private var examDate: Double = Date().addingTimeInterval(60 * 86400).timeIntervalSince1970
+    @AppStorage("examDate") private var examDate: Double = 0
     @AppStorage("dailyListening") private var dailyListening = 2
     @AppStorage("dailyReading") private var dailyReading = 2
+    @AppStorage("dailyWriting") private var dailyWriting = true
+    @AppStorage("dailySpeaking") private var dailySpeaking = false
     @AppStorage("passageFontSize") private var fontSize: Double = 17
     @AppStorage("examStyle") private var examStyle = "cd"
     @AppStorage("listeningStrict") private var strict = true
@@ -198,6 +200,12 @@ struct SettingsView: View {
     @AppStorage("claudeCommand") private var claudeCommand = ""
     @AppStorage("claudeModel") private var claudeModel = "sonnet"
     @AppStorage("claudeEffort") private var claudeEffort = "low"
+    @AppStorage("explanationProvider") private var explanationProvider = TutorProvider.claude
+    @AppStorage("diagnosisProvider") private var diagnosisProvider = TutorProvider.claude
+    @AppStorage("agyCommand") private var agyCommand = ""
+    @AppStorage("agyModel") private var agyModel = ""
+    @State private var agyStatus: ClaudeCLI.Status?
+    @State private var checkingAgy = false
     @State private var claudeStatus: ClaudeCLI.Status?
     @State private var backups: [Backup.Item] = []
     @State private var backupMessage: String?
@@ -206,12 +214,21 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Section("考试") {
-                DatePicker("考试日期", selection: Binding(get: { Date(timeIntervalSince1970: examDate) },
-                                                       set: { examDate = $0.timeIntervalSince1970 }), displayedComponents: .date)
+                if examDate > 0 {
+                    DatePicker("考试日期", selection: Binding(get: { Date(timeIntervalSince1970: examDate) },
+                                                           set: { examDate = $0.timeIntervalSince1970 }), displayedComponents: .date)
+                    Button("清除考试日期") { examDate = 0 }
+                } else {
+                    Button("设置考试日期") { examDate = Date().timeIntervalSince1970 }
+                }
             }
             Section("每日计划") {
                 Stepper("听力 \(dailyListening) 篇", value: $dailyListening, in: 0...8)
                 Stepper("阅读 \(dailyReading) 篇", value: $dailyReading, in: 0...6)
+                Toggle("写作 1 篇", isOn: $dailyWriting)
+                Toggle("口语 1 次", isOn: $dailySpeaking)
+                Text("听读优先推荐近 30 天的薄弱题型。今天的临时调整到明天自动恢复为这里的目标。")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Section("机考") {
                 Picker("单篇练习的做题界面", selection: $examStyle) {
@@ -228,7 +245,30 @@ struct SettingsView: View {
                     Text("白底黑字").tag("bw"); Text("黑底白字").tag("wb"); Text("黑底黄字").tag("yb")
                 }
             }
-            Section("Claude 复盘侧边栏") {
+            Section("AI 辅导") {
+                LabeledContent("复盘讲题") { TutorPicker(selection: $explanationProvider) }
+                LabeledContent("弱项提升") { TutorPicker(selection: $diagnosisProvider) }
+                Text("可分别选择服务。讲题会发送本篇材料与作答，弱项诊断只发送汇总。各自使用对应 CLI 账号额度。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Antigravity CLI") {
+                TextField("命令路径", text: $agyCommand, prompt: Text("agy"))
+                    .onChange(of: agyCommand) { agyStatus = nil }
+                TextField("模型", text: $agyModel, prompt: Text("留空使用 agy 默认模型"))
+                HStack {
+                    Text(agyStatus?.detail ?? "首次使用请在终端运行 agy 登录")
+                        .foregroundStyle(agyStatus?.loggedIn == true ? Color.correct : .secondary)
+                    Spacer()
+                    Button(checkingAgy ? "检查中…" : "检查") {
+                        checkingAgy = true
+                        Task {
+                            agyStatus = await TutorProvider.agy.status()
+                            checkingAgy = false
+                        }
+                    }.disabled(checkingAgy)
+                }
+            }
+            Section("Claude CLI · 写作批改及 AI 辅导") {
                 TextField("CLI 命令", text: $claudeCommand, prompt: Text(ClaudeCLI.defaultCommand))
                 Picker("模型", selection: $claudeModel) {
                     Text("Sonnet").tag("sonnet"); Text("Opus").tag("opus"); Text("Haiku").tag("haiku")

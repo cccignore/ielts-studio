@@ -65,7 +65,7 @@ struct VocabView: View {
             if tab == "spelling" {
                 SpellingView(embedded: true)
             } else if let mode = reviewing {
-                VocabReview(mode: mode, queue: reviewQueue(mode)) {
+                VocabReview(mode: mode, queue: VocabItem.reviewQueue(items, limit: 40)) {
                     withAnimation(.smooth) { reviewing = nil }
                     reload()
                 }
@@ -266,14 +266,6 @@ struct VocabView: View {
         if selection == nil || !items.contains(where: { $0.key == selection }) {
             selection = visible.first?.key
         }
-    }
-
-    private func reviewQueue(_ mode: VocabReviewMode) -> [VocabItem] {
-        // 先复习到期的老词，再学新词；一轮最多 40 个
-        let due = items.filter(\.isDue)
-        let old = due.filter { !$0.isNew }.sorted { $0.due < $1.due }
-        let fresh = due.filter(\.isNew).sorted { $0.createdAt < $1.createdAt }
-        return Array((old + fresh).prefix(40))
     }
 
     private func start(_ mode: VocabReviewMode) {

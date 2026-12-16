@@ -1,4 +1,5 @@
 import Foundation
+import CFNetwork
 
 // MARK: - 本机 Claude CLI
 
@@ -36,7 +37,7 @@ enum ClaudeCLI {
         return path.isEmpty ? fallback : path + ":" + fallback
     }()
 
-    static func executable() -> String? {
+    static func executable(_ command: String = command) -> String? {
         let c = (command as NSString).expandingTildeInPath
         let fm = FileManager.default
         if c.contains("/") { return fm.isExecutableFile(atPath: c) ? c : nil }
@@ -50,6 +51,19 @@ enum ClaudeCLI {
     static var environment: [String: String] {
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = shellPath
+        // Finder launches do not pass shell proxy variables to the CLI. Honour an
+        // enabled local macOS proxy, without overriding explicit CLI settings.
+        if let proxy = CFNetworkCopySystemProxySettings()?.takeRetainedValue() as? [String: Any] {
+            for scheme in ["HTTPS", "HTTP"] {
+                let key = scheme + "_PROXY"
+                guard env[key] == nil, env[key.lowercased()] == nil,
+                      proxy[scheme + "Enable"] as? Int == 1,
+                      let host = proxy[scheme + "Proxy"] as? String,
+                      ["localhost", "127.0.0.1"].contains(host),
+                      let port = proxy[scheme + "Port"] as? Int, (1...65535).contains(port) else { continue }
+                env[key] = "http://\(host):\(port)"
+            }
+        }
         return env
     }
 
@@ -102,8 +116,8 @@ enum ClaudeCLI {
 
 // MARK: - 运行一次 CLI
 
-/// 启动一次 Claude CLI，逐行解析 stream-json 输出，把累计的回答文字回调到主线程。
-final class ClaudeProcess {
+/// 启动一次 CLI，逐行解析 stream-json 输出，把累计的回答文字回调到主线程。
+final class TutorProcess {
     struct Outcome {
         var text: String
         var result: String?
@@ -113,21 +127,27 @@ final class ClaudeProcess {
         var exitCode: Int32
         /// 失败时给用户看的原始信息
         var failureText: String { result ?? stderr.trimmingCharacters(in: .whitespacesAndNewlines) }
-        var failed: Bool { isError || (text.isEmpty && !stopped && exitCode != 0) }
+        var failed: Bool { !stopped && (isError || text.isEmpty || exitCode != 0) }
     }
 
+    private final class ErrorBuffer { var data = Data() }
     private var process: Process?
+    private var cancelled = false
     var isRunning: Bool { process?.isRunning ?? false }
 
-    func stop() { process?.terminate() }
+    func stop() {
+        cancelled = true
+        if let p = process, p.isRunning { p.terminate() }
+    }
 
     /// - Parameters:
     ///   - args: 完整参数（含 baseArgs）
     ///   - input: 写入 stdin 的内容（纯文本问题，或 stream-json 的一行消息）
-    func start(args: [String], input: Data, onText: @escaping (String) -> Void,
+    func start(provider: TutorProvider = .claude, args: [String], input: Data, onText: @escaping (String) -> Void,
                onFinish: @escaping (Outcome) -> Void) {
-        guard let exe = ClaudeCLI.executable() else {
-            onFinish(Outcome(text: "", result: "找不到 Claude CLI（\(ClaudeCLI.command)）。在设置 → Claude 里填写命令路径。",
+        cancelled = false
+        guard let exe = ClaudeCLI.executable(provider.command) else {
+            onFinish(Outcome(text: "", result: "找不到 \(provider.title)（\(provider.command)）。请检查设置里的命令路径。",
                              isError: true, stderr: "", stopped: false, exitCode: -1))
             return
         }
@@ -135,24 +155,28 @@ final class ClaudeProcess {
         p.executableURL = URL(fileURLWithPath: exe)
         p.arguments = args
         p.environment = ClaudeCLI.environment
-        try? FileManager.default.createDirectory(at: ClaudeCLI.workDir, withIntermediateDirectories: true)
-        p.currentDirectoryURL = ClaudeCLI.workDir
+        try? FileManager.default.createDirectory(at: provider.workDir, withIntermediateDirectories: true)
+        p.currentDirectoryURL = provider.workDir
         let inPipe = Pipe(), outPipe = Pipe(), errPipe = Pipe()
         p.standardInput = inPipe
         p.standardOutput = outPipe
         p.standardError = errPipe
 
-        // 只在后台串行队列里改这些状态，回调时拷贝到主线程
-        let q = DispatchQueue(label: "claude.stream")
-        var buffer = Data()
+        // Each pipe has a single reader through EOF, including the last line without a newline.
         var text = ""
         var gotDelta = false
         var result: String?
         var isError = false
-        var stderrText = ""
 
         func handle(_ line: Data) {
             guard let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { return }
+            if provider == .agy {
+                guard obj["event"] as? String == "result", let payload = obj["result"] as? [String: Any] else { return }
+                isError = payload["status"] as? String != "SUCCESS"
+                if isError { result = payload["error"] as? String }
+                else { text = payload["response"] as? String ?? "" }
+                return
+            }
             switch obj["type"] as? String {
             case "stream_event":
                 guard let e = obj["event"] as? [String: Any], e["type"] as? String == "content_block_delta",
@@ -177,47 +201,45 @@ final class ClaudeProcess {
             }
         }
 
-        func drain() {
-            while let nl = buffer.firstIndex(of: 0x0A) {
-                let line = buffer.subdata(in: buffer.startIndex..<nl)
-                buffer.removeSubrange(buffer.startIndex...nl)
-                handle(line)
-            }
-        }
-
-        outPipe.fileHandleForReading.readabilityHandler = { h in
-            let d = h.availableData
-            guard !d.isEmpty else { return }
-            q.async { buffer.append(d); drain() }
-        }
-        errPipe.fileHandleForReading.readabilityHandler = { h in
-            let d = h.availableData
-            q.async { if let s = String(data: d, encoding: .utf8) { stderrText += s } }
-        }
-        p.terminationHandler = { [weak self] proc in
-            outPipe.fileHandleForReading.readabilityHandler = nil
-            errPipe.fileHandleForReading.readabilityHandler = nil
-            let rest = outPipe.fileHandleForReading.readDataToEndOfFile()
-            q.async {
-                // 进程退出后把管道里剩下的行读完，再收尾
-                buffer.append(rest)
-                drain()
-                if !buffer.isEmpty { handle(buffer); buffer.removeAll() }
-                let out = Outcome(text: text, result: result, isError: isError, stderr: stderrText,
-                                  stopped: proc.terminationReason == .uncaughtSignal, exitCode: proc.terminationStatus)
-                DispatchQueue.main.async {
-                    self?.process = nil
-                    onFinish(out)
-                }
-            }
-        }
         do {
             try p.run()
             process = p
-            inPipe.fileHandleForWriting.write(input)
-            try? inPipe.fileHandleForWriting.close()
+            DispatchQueue.global(qos: .utility).async {
+                try? inPipe.fileHandleForWriting.write(contentsOf: input)
+                try? inPipe.fileHandleForWriting.close()
+            }
+            let group = DispatchGroup()
+            let errors = ErrorBuffer()
+            DispatchQueue.global().async(group: group) {
+                errors.data = errPipe.fileHandleForReading.readDataToEndOfFile()
+            }
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                var buffer = Data()
+                let reader = outPipe.fileHandleForReading
+                while true {
+                    let chunk = reader.availableData
+                    if chunk.isEmpty { break }
+                    buffer.append(chunk)
+                    while let nl = buffer.firstIndex(of: 10) {
+                        handle(buffer.subdata(in: buffer.startIndex..<nl))
+                        buffer.removeSubrange(buffer.startIndex...nl)
+                    }
+                }
+                if !buffer.isEmpty { handle(buffer) }
+                p.waitUntilExit()
+                group.wait()
+                let out = Outcome(text: text.isEmpty && !isError ? (result ?? "") : text, result: result,
+                                  isError: isError, stderr: String(decoding: errors.data, as: UTF8.self),
+                                  stopped: p.terminationReason == .uncaughtSignal, exitCode: p.terminationStatus)
+                DispatchQueue.main.async {
+                    self?.process = nil
+                    var final = out
+                    if self?.cancelled == true { final.stopped = true }
+                    onFinish(final)
+                }
+            }
         } catch {
-            onFinish(Outcome(text: "", result: "无法启动 Claude CLI：\(error.localizedDescription)",
+            onFinish(Outcome(text: "", result: "无法启动 \(provider.title)：\(error.localizedDescription)",
                              isError: true, stderr: "", stopped: false, exitCode: -1))
         }
     }
@@ -236,17 +258,19 @@ final class ClaudeChat {
         var error = false
     }
 
+    let provider: TutorProvider
     let unitId: String
     private let store: StudyStore
     var messages: [Message] = []
     var busy = false
     private(set) var sessionId: String?
-    private let runner = ClaudeProcess()
+    private let runner = TutorProcess()
 
-    init(unitId: String, store: StudyStore) {
+    init(unitId: String, store: StudyStore, provider: TutorProvider) {
+        self.provider = provider
         self.unitId = unitId
         self.store = store
-        let saved = store.claudeMessages(unitId: unitId)
+        let saved = store.claudeMessages(unitId: unitId, provider: provider)
         messages = saved.map { Message(role: Role(rawValue: $0.role) ?? .assistant, text: $0.text) }
         sessionId = saved.last?.session
     }
@@ -255,9 +279,15 @@ final class ClaudeChat {
     func send(_ question: String, context: () -> String) {
         let q = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty, !busy else { return }
+        let ctx = context()
+        var prompt = sessionId == nil ? ctx + "\n\n学生的问题：" + q : q
+        if provider == .agy {
+            let history = store.claudeMessages(unitId: unitId, provider: provider).suffix(6)
+                .map { "\($0.role)：\($0.text.prefix(2500))" }.joined(separator: "\n")
+            prompt = ctx + "\n\n最近对话：\n" + history + "\n学生的问题：" + q
+        }
         messages.append(Message(role: .user, text: q))
-        run(question: q, prompt: sessionId == nil ? context() + "\n\n---\n学生的问题：" + q : q,
-            fresh: sessionId == nil, contextForRetry: context())
+        run(question: q, prompt: prompt, fresh: sessionId == nil, contextForRetry: ctx)
     }
 
     func stop() {
@@ -266,33 +296,32 @@ final class ClaudeChat {
 
     func clear() {
         stop()
-        store.clearClaude(unitId: unitId)
+        store.clearClaude(unitId: unitId, provider: provider)
         messages = []
         sessionId = nil
     }
 
     private func run(question: String, prompt: String, fresh: Bool, contextForRetry: String) {
         let sid = fresh ? UUID().uuidString.lowercased() : (sessionId ?? UUID().uuidString.lowercased())
-        var args = ClaudeCLI.baseArgs(system: Self.systemPrompt)
-        args += fresh ? ["--session-id", sid] : ["--resume", sid]
+        let args = fresh ? ["--session-id", sid] : ["--resume", sid]
 
         messages.append(Message(role: .assistant, text: ""))
         busy = true
-        runner.start(args: args, input: Data(prompt.utf8), onText: { [weak self] t in
+        runner.ask(provider, system: Self.systemPrompt, prompt: prompt, claudeArgs: args, onText: { [weak self] t in
             self?.setLast(t)
         }, onFinish: { [weak self] out in
             guard let self else { return }
             self.busy = false
             if out.failed {
                 // 会话找不到（被清理或换了账号）时，带上下文重开一次
-                if !fresh, out.failureText.localizedCaseInsensitiveContains("no conversation found") {
+                if self.provider == .claude, !fresh, out.failureText.localizedCaseInsensitiveContains("no conversation found") {
                     self.messages.removeLast()
                     self.sessionId = nil
                     self.run(question: question, prompt: contextForRetry + "\n\n---\n学生的问题：" + question,
                              fresh: true, contextForRetry: contextForRetry)
                     return
                 }
-                self.setLast(Self.friendly(out.failureText), error: true)
+                self.setLast(self.provider.failure(out.failureText), error: true)
                 return
             }
             if out.stopped {
@@ -300,9 +329,10 @@ final class ClaudeChat {
                 return
             }
             self.setLast(out.text)
-            self.sessionId = sid
-            self.store.addClaudeMessage(unitId: self.unitId, session: sid, role: "user", text: question)
-            self.store.addClaudeMessage(unitId: self.unitId, session: sid, role: "assistant", text: out.text)
+            let savedID = self.provider == .agy ? "agy" : sid
+            self.sessionId = savedID
+            self.store.addClaudeMessage(unitId: self.unitId, session: savedID, role: "user", text: question)
+            self.store.addClaudeMessage(unitId: self.unitId, session: savedID, role: "assistant", text: out.text)
         })
     }
 

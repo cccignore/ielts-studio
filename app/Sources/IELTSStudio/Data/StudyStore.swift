@@ -110,14 +110,22 @@ enum WrongCause: String, CaseIterable, Identifiable {
 final class StudyStore {
     let db: SQLiteDB?
 
-    init() {
-        Paths.ensure()
-        db = try? SQLiteDB(path: Paths.studyDB.path)
+    init(databasePath: String? = nil) {
+        if databasePath == nil { Paths.ensure() }
+        db = try? SQLiteDB(path: databasePath ?? Paths.studyDB.path)
         _ = try? db?.executeScript("""
         PRAGMA journal_mode=WAL;
+        CREATE TABLE IF NOT EXISTS daily_warmups(
+          day REAL PRIMARY KEY, answers TEXT NOT NULL, score INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS coach_reports(
+          provider TEXT, days INTEGER, summary TEXT, report TEXT, at REAL, PRIMARY KEY(provider,days));
         CREATE TABLE IF NOT EXISTS attempts(
           id TEXT PRIMARY KEY, unit_id TEXT, channel TEXT, title TEXT, started_at REAL, finished_at REAL,
           duration INTEGER, correct INTEGER, total INTEGER);
+        CREATE TABLE IF NOT EXISTS retests(
+          attempt_id TEXT PRIMARY KEY, previous_correct INTEGER, previous_total INTEGER, days INTEGER, repeated INTEGER);
+        CREATE TABLE IF NOT EXISTS writing_days(
+          unit_id TEXT, day REAL, PRIMARY KEY(unit_id,day));
         CREATE TABLE IF NOT EXISTS responses(
           attempt_id TEXT, unit_id TEXT, q_number TEXT, user_answer TEXT, right_answer TEXT,
           correct INTEGER, type_key TEXT, type_name TEXT, channel TEXT, at REAL,
@@ -141,6 +149,8 @@ final class StudyStore {
           unit_id TEXT, q_number TEXT, cause TEXT, channel TEXT, at REAL, PRIMARY KEY(unit_id, q_number));
         CREATE TABLE IF NOT EXISTS dictation(
           unit_id TEXT, sentence_index INTEGER, score REAL, at REAL, PRIMARY KEY(unit_id, sentence_index));
+        CREATE TABLE IF NOT EXISTS dictation_history(
+          unit_id TEXT, sentence_index INTEGER, at REAL, PRIMARY KEY(unit_id,sentence_index,at));
         CREATE TABLE IF NOT EXISTS spell_cards(
           key TEXT PRIMARY KEY, unit_id TEXT, q_number TEXT, word TEXT, due REAL, interval REAL,
           reps INTEGER DEFAULT 0, lapses INTEGER DEFAULT 0, created_at REAL);
@@ -237,9 +247,15 @@ final class StudyStore {
 
     // MARK: 逐句听写
 
-    func saveDictation(unitId: String, sentence: Int, score: Double) {
+    func saveDictation(unitId: String, sentence: Int, score: Double, at date: Date = Date()) {
+        // Keep previous practice days, including pre-upgrade scores, before replacing a sentence.
+        _ = try? db?.execute("""
+            INSERT OR IGNORE INTO dictation_history
+            SELECT unit_id,sentence_index,at FROM dictation
+            WHERE unit_id=? AND sentence_index=? AND at<?
+            """, [unitId, sentence, Calendar.current.startOfDay(for: date)])
         _ = try? db?.execute("INSERT OR REPLACE INTO dictation VALUES(?,?,?,?)",
-                             [unitId, sentence, score, Date().timeIntervalSince1970])
+                             [unitId, sentence, score, date])
     }
 
     func dictationScores(unitId: String) -> [Int: Double] {
@@ -320,18 +336,37 @@ final class StudyStore {
     // MARK: 作答
 
     func saveAttempt(id: String, unitId: String, channel: String, title: String, started: Date, finished: Date,
-                     outcomes: [QuestionOutcome]) {
+                     outcomes: [QuestionOutcome], retest: RetestSpec? = nil, repeated: Bool = false) {
         guard let db else { return }
+        let previous = (try? db.query("SELECT q_number,correct FROM responses WHERE attempt_id=?", [id])) ?? []
+        let wrong = Set(previous.filter { $0.int("correct") == 0 }.compactMap { $0.string("q_number") })
         let correct = outcomes.filter(\.isCorrect).count
         _ = try? db.execute("INSERT OR REPLACE INTO attempts VALUES(?,?,?,?,?,?,?,?,?)",
                         [id, unitId, channel, title, started.timeIntervalSince1970, finished.timeIntervalSince1970,
                          Int(finished.timeIntervalSince(started)), correct, outcomes.count])
+        if let retest {
+            _ = try? db.execute("INSERT OR REPLACE INTO retests VALUES(?,?,?,?,?)",
+                                [id, retest.correct, retest.total, retest.days, repeated])
+        }
         for o in outcomes {
             _ = try? db.execute("INSERT OR REPLACE INTO responses VALUES(?,?,?,?,?,?,?,?,?,?)",
                             [id, unitId, o.qNumber, o.user, o.right, o.isCorrect ? 1 : 0, o.typeKey, o.typeName,
                              channel, finished.timeIntervalSince1970])
             let key = "\(unitId)#\(o.qNumber)"
-            if !o.isCorrect {
+            if wrong.contains(o.qNumber) {
+                // An unchanged recheck must not reset a learner's scheduled reviews.
+                if o.isCorrect {
+                    let otherMisses: Int = db.scalar("SELECT count(*) FROM responses WHERE unit_id=? AND q_number=? AND correct=0", [unitId,o.qNumber]) ?? 0
+                    let reviewMisses: Int = db.scalar("SELECT count(*) FROM review_log WHERE key=? AND correct=0", [key]) ?? 0
+                    if otherMisses + reviewMisses == 0 {
+                        _ = try? db.execute("DELETE FROM cards WHERE key=?", [key])
+                    } else {
+                        _ = try? db.execute("UPDATE cards SET lapses=MAX(0,lapses-1) WHERE key=?", [key])
+                    }
+                }
+                continue
+            }
+            if !o.isCorrect && o.hasKey {
                 // 做错：进入错题本，明天复习
                 _ = try? db.execute("""
                     INSERT INTO cards(key,unit_id,q_number,channel,type_key,type_name,title,due,interval,ease,reps,lapses,last_answer,mastered,created_at)
@@ -347,9 +382,9 @@ final class StudyStore {
     func progress() -> [String: UnitProgress] {
         guard let db, let rows = try? db.query("""
             SELECT unit_id, COUNT(*) AS n, MAX(CAST(correct AS REAL)/MAX(total,1)) AS best,
-              (SELECT CAST(a2.correct AS REAL)/MAX(a2.total,1) FROM attempts a2 WHERE a2.unit_id=a.unit_id ORDER BY finished_at DESC LIMIT 1) AS last,
+              (SELECT CAST(a2.correct AS REAL)/MAX(a2.total,1) FROM attempts a2 WHERE a2.unit_id=a.unit_id AND a2.id NOT IN (SELECT attempt_id FROM retests) ORDER BY finished_at DESC LIMIT 1) AS last,
               MAX(finished_at) AS last_at
-            FROM attempts a GROUP BY unit_id
+            FROM attempts a WHERE a.id NOT IN (SELECT attempt_id FROM retests) GROUP BY unit_id
             """) else { return [:] }
         var out: [String: UnitProgress] = [:]
         for r in rows {
@@ -362,15 +397,17 @@ final class StudyStore {
 
     func recentAttempts(limit: Int = 20) -> [AttemptRecord] {
         guard let db, let rows = try? db.query("SELECT * FROM attempts ORDER BY finished_at DESC LIMIT \(limit)") else { return [] }
-        return rows.map {
-            AttemptRecord(id: $0.string("id") ?? "", unitId: $0.string("unit_id") ?? "", channel: $0.string("channel") ?? "",
-                          title: $0.string("title") ?? "", startedAt: Date(timeIntervalSince1970: $0.double("started_at") ?? 0),
-                          duration: $0.int("duration") ?? 0, correct: $0.int("correct") ?? 0, total: $0.int("total") ?? 0)
-        }
+        return rows.map(Self.attempt)
+    }
+
+    static func attempt(_ row: SQLiteDB.Row) -> AttemptRecord {
+        AttemptRecord(id: row.string("id") ?? "", unitId: row.string("unit_id") ?? "", channel: row.string("channel") ?? "",
+                          title: row.string("title") ?? "", startedAt: Date(timeIntervalSince1970: row.double("started_at") ?? 0),
+                          duration: row.int("duration") ?? 0, correct: row.int("correct") ?? 0, total: row.int("total") ?? 0)
     }
 
     func lastResponses(unitId: String) -> [String: String] {
-        guard let db, let attempt: String = db.scalar("SELECT id FROM attempts WHERE unit_id=? ORDER BY finished_at DESC LIMIT 1", [unitId]),
+        guard let db, let attempt: String = db.scalar("SELECT id FROM attempts WHERE unit_id=? AND id NOT IN (SELECT attempt_id FROM retests) ORDER BY finished_at DESC LIMIT 1", [unitId]),
               let rows = try? db.query("SELECT q_number, user_answer FROM responses WHERE attempt_id=?", [attempt]) else { return [:] }
         var out: [String: String] = [:]
         for r in rows { if let q = r.string("q_number") { out[q] = r.string("user_answer") ?? "" } }
@@ -457,14 +494,7 @@ final class StudyStore {
         return buckets.values.sorted { $0.day < $1.day }
     }
 
-    func streak() -> Int {
-        let days = dayStats(days: 120).reversed()
-        var n = 0
-        for (i, d) in days.enumerated() {
-            if d.questions > 0 { n += 1 } else if i == 0 { continue } else { break }
-        }
-        return n
-    }
+    func streak() -> Int { learningStreak(on: Date()) }
 
     func totals() -> (attempts: Int, questions: Int, correct: Int, minutes: Int) {
         guard let db, let r = try? db.query("SELECT COUNT(*) AS a, COALESCE(SUM(total),0) AS q, COALESCE(SUM(correct),0) AS c, COALESCE(SUM(duration),0) AS s FROM attempts").first
@@ -481,12 +511,15 @@ final class StudyStore {
 
     func saveDraft(_ unitId: String, text: String, seconds: Int, done: Bool) {
         let words = text.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).count
+        if done && words > 0 {
+            _ = try? db?.execute("INSERT OR IGNORE INTO writing_days VALUES(?,?)", [unitId, Calendar.current.startOfDay(for: Date())])
+        }
         _ = try? db?.execute("INSERT OR REPLACE INTO drafts VALUES(?,?,?,?,?,?)",
                          [unitId, text, words, seconds, Date().timeIntervalSince1970, done ? 1 : 0])
     }
 
     func writingDone() -> Set<String> {
-        guard let rows = try? db?.query("SELECT unit_id FROM drafts WHERE done=1") else { return [] }
+        guard let rows = try? db?.query("SELECT unit_id FROM drafts WHERE done=1 AND words>0 UNION SELECT unit_id FROM writing_days") else { return [] }
         return Set(rows.compactMap { $0.string("unit_id") })
     }
 

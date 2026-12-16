@@ -41,6 +41,15 @@ struct IELTSStudioApp: App {
         .defaultSize(width: 1400, height: 900)
         .windowToolbarStyle(.unified)
 
+        WindowGroup("新题复测", id: "retest", for: RetestSpec.self) { $spec in
+            if let spec {
+                RetestView(spec: spec).environment(model).frame(minWidth: 980, minHeight: 640)
+            }
+        }
+        .restorationBehavior(.disabled)
+        .defaultSize(width: 1320, height: 860)
+        .windowToolbarStyle(.unified)
+
         WindowGroup("写作", id: "writing", for: String.self) { $value in
             if let value {
                 WritingTestView(value: value)

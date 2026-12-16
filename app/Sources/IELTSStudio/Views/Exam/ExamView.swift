@@ -58,7 +58,7 @@ struct ExamView: View {
         }
     }
 
-    /// 原文里选中文字后右键“问 Claude”
+    /// 原文里选中文字后右键“问 AI”
     private func ask(_ text: String, _ s: Sentence?) {
         guard session.phase == .review else { return }
         let quote = text.count > 300 ? String(text.prefix(300)) + "…" : text
@@ -287,8 +287,8 @@ struct ExamView: View {
         ToolbarSpacer(.flexible)
         if session.phase == .review {
             ToolbarItem {
-                Toggle(isOn: $showClaude) { Label("问 Claude", systemImage: "sparkles") }
-                    .help("在侧边栏问 Claude 这篇题的问题")
+                Toggle(isOn: $showClaude) { Label("问 AI", systemImage: "sparkles") }
+                    .help("在侧边栏问 AI 这篇题的问题")
                     .keyboardShortcut("j", modifiers: .command)
             }
         }
@@ -322,7 +322,17 @@ struct ExamView: View {
                         Text("/ \(session.total)").font(.title3).foregroundStyle(.secondary)
                     }
                 }
-                Text(resultMessage).font(.title2.weight(.semibold))
+                if let spec = session.retest {
+                    Text(session.repeated ? "同题重练" : "新题复测").font(.title2.bold())
+                    Text(spec.baseline).foregroundStyle(.secondary)
+                    Text("本次 \(session.correctCount)/\(session.total) · \(session.accuracy.formatted(.percent.precision(.fractionLength(0))))")
+                        .font(.headline).foregroundStyle(tint)
+                    if session.total < 5 || spec.total < 5 {
+                        Text("题量较少，建议再做一篇验证。").font(.callout).foregroundStyle(.secondary)
+                    }
+                } else {
+                    Text(resultMessage).font(.title2.weight(.semibold))
+                }
                 HStack(spacing: 18) {
                     Label(session.elapsed.mmss, systemImage: "timer")
                     if session.hasKeys {

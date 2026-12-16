@@ -17,6 +17,8 @@ enum Gemini {
 
     struct Failure: LocalizedError {
         var message: String
+        /// 模型返回了内容但格式不对时，原文留着方便排查
+        var raw: String?
         var errorDescription: String? { message }
     }
 
@@ -90,12 +92,13 @@ enum Gemini {
 
     /// 调用 generateContent，返回第一段文字。parts 按接口格式给（text / inlineData）
     static func generate(model: String, key: String, system: String, parts: [[String: Any]],
-                         json: Bool = true, timeout: TimeInterval = 180) async throws -> String {
+                         json: Bool = true, timeout: TimeInterval = 180, extra: [String: Any] = [:]) async throws -> String {
         guard let url = URL(string: restBase + "/models/\(model):generateContent") else {
             throw Failure(message: "模型名无效：\(model)")
         }
         var config: [String: Any] = ["temperature": 0.4]
         if json { config["responseMimeType"] = "application/json" }
+        config.merge(extra) { _, new in new }
         let body: [String: Any] = [
             "systemInstruction": ["parts": [["text": system]]],
             "contents": [["role": "user", "parts": parts]],
@@ -105,9 +108,13 @@ enum Gemini {
         let cands = obj["candidates"] as? [[String: Any]] ?? []
         let text = cands.first.flatMap { ($0["content"] as? [String: Any])?["parts"] as? [[String: Any]] }?
             .compactMap { $0["text"] as? String }.joined() ?? ""
+        let finish = cands.first?["finishReason"] as? String
         if text.isEmpty {
-            let reason = (cands.first?["finishReason"] as? String) ?? ((obj["promptFeedback"] as? [String: Any])?["blockReason"] as? String) ?? "空回复"
-            throw Failure(message: "批改模型没有返回内容（\(reason)）")
+            let reason = finish ?? ((obj["promptFeedback"] as? [String: Any])?["blockReason"] as? String) ?? "空回复"
+            throw Failure(message: "模型没有返回内容（\(reason)）")
+        }
+        if finish == "MAX_TOKENS" {
+            throw Failure(message: "模型的回答太长，被截断了。", raw: text)
         }
         return text
     }
@@ -120,14 +127,24 @@ enum Gemini {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
-        let data: Data, resp: URLResponse
-        do { (data, resp) = try await URLSession.shared.data(for: req) } catch {
-            throw Failure(message: "连不上 Gemini 服务：\(error.localizedDescription)")
+        // 服务器忙（503 等）时等一会儿再试，最多再试三次
+        let waits: [UInt64] = [3, 8, 15]
+        var attempt = 0
+        while true {
+            let data: Data, resp: URLResponse
+            do { (data, resp) = try await URLSession.shared.data(for: req) } catch {
+                throw Failure(message: "连不上 Gemini 服务：\(error.localizedDescription)")
+            }
+            let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+            if (200..<300).contains(status) { return obj }
+            if [500, 502, 503, 504].contains(status), attempt < waits.count {
+                try await Task.sleep(nanoseconds: waits[attempt] * 1_000_000_000)
+                attempt += 1
+                continue
+            }
+            throw failure(status: status, obj: obj)
         }
-        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
-        let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
-        guard (200..<300).contains(status) else { throw failure(status: status, obj: obj) }
-        return obj
     }
 
     static func failure(status: Int, obj: [String: Any]) -> Failure {

@@ -46,19 +46,51 @@ enum SpeakingMode: String, CaseIterable, Identifiable, Codable {
 }
 
 enum SpeakingPrompts {
-    static func system(mode: SpeakingMode, topics: String) -> String {
-        let topicBlock: String = {
-            let t = topics.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !t.isEmpty else {
-                return "Choose typical, current IELTS Speaking topics yourself. Vary them; do not always start with the same topic."
+    /// 这次要问的题：从题库选好的话题，按考试顺序列给考官
+    static func topicBlock(mode: SpeakingMode, topics: [SpeakingTopic]) -> String {
+        guard !topics.isEmpty else {
+            return "Choose typical, current IELTS Speaking topics yourself. Vary them; do not always start with the same topic."
+        }
+        func numbered(_ qs: [String]) -> String {
+            qs.enumerated().map { "  \($0 + 1). \($1)" }.joined(separator: "\n")
+        }
+        var lines: [String] = [mode == .coach
+            ? "Take your questions from these topics in the candidate's question bank."
+            : "Use these questions from the candidate's question bank for this session. Ask them as written (you may shorten them slightly), in this order, and do not switch to other topics."]
+        let p1 = topics.filter { $0.part == 1 }
+        if !p1.isEmpty, mode == .full || mode == .part1 || mode == .coach {
+            let titles = Set(p1.map { $0.title.lowercased() })
+            let pair = !titles.isDisjoint(with: SpeakingPlanner.workTitles) && !titles.isDisjoint(with: SpeakingPlanner.studyTitles)
+            lines.append(p1.count == 1 && mode == .part1
+                ? "Part 1 topic (ask all of these questions):"
+                : "Part 1 topics (ask three or four questions from each topic, in this order):")
+            if pair {
+                lines.append("The Work and Study topics are alternatives: first ask whether the candidate works or is a student, then use only the matching topic.")
             }
-            return """
-            The candidate supplied this season's topic list. Pick questions and cue cards from it, choosing different ones each time:
-            <topics>
-            \(String(t.prefix(8000)))
-            </topics>
-            """
-        }()
+            for t in p1 { lines.append("- \(t.title)\n" + numbered(t.questions)) }
+        }
+        if let card = topics.first(where: { $0.part == 2 }) {
+            if mode == .full || mode == .part2 || mode == .coach {
+                var c = "Part 2 cue card. When you reach Part 2, first tell the candidate that you will give them a topic and one minute to prepare, then call show_cue_card with exactly this card:\n  \(card.title)\n  You should say:\n"
+                c += card.questions.map { "  - \($0)" }.joined(separator: "\n")
+                if !card.ending.isEmpty { c += "\n  \(card.ending)" }
+                lines.append(c)
+            }
+            if mode == .full || mode == .part3 {
+                if card.followups.isEmpty {
+                    lines.append("Part 3: hold the discussion around the theme of this cue card: \(card.title)")
+                } else {
+                    lines.append((mode == .part3 ? "Part 3 theme: \(card.title)\n" : "")
+                        + "Part 3 questions (ask four to six of them, adding follow-up questions based on what the candidate says):\n"
+                        + numbered(card.followups))
+                }
+            }
+        }
+        return lines.joined(separator: "\n\n")
+    }
+
+    static func system(mode: SpeakingMode, topics: [SpeakingTopic]) -> String {
+        let topicBlock = topicBlock(mode: mode, topics: topics)
 
         let examinerStyle = """
         Speak with a natural British accent at a normal examiner pace. Be polite, neutral and professional.
@@ -184,8 +216,10 @@ enum SpeakingPrompts {
       "pronunciation": [{"word": "发错或不清楚的词或短语", "issue": "问题和正确读法提示"}],
       "fixes": [{"original": "候选人原话（英文）", "better": "更自然或更准确的说法（英文）", "why": "原因"}],
       "expressions": [{"phrase": "值得掌握的英文表达", "meaning": "中文意思", "example": "结合候选人内容的英文例句"}],
+      "answers": [{"question": "考官的问题（英文）", "answer": "保留候选人的观点和个人细节、改成 7.5 分左右的口语回答（英文）"}],
       "next": "下次练习最该做的一两件事"
     }
     Give 3 to 6 items in fixes, up to 6 in expressions, and up to 6 in pronunciation.
+    In answers, rewrite the candidate's own answers to the most important questions (up to 6; always include the Part 2 long turn if there was one) as natural spoken English at about band 7.5. Keep their ideas, facts and personal details, fix errors, and add a little development where the answer was too short. Part 1 answers: 2 to 4 sentences. Part 3 answers: 4 to 6 sentences. Part 2: about 200 to 250 words. Skip questions the candidate did not answer.
     """
 }

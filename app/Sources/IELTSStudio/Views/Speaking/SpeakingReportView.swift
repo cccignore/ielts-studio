@@ -4,12 +4,19 @@ import SwiftUI
 /// 练习记录里点开的一次口语：批改报告、录音、对话；没批改或批改失败的可以重新批改
 struct SpeakingRecordSheet: View {
     @Environment(AppModel.self) private var app
+    @Environment(\.dismiss) private var dismiss
     @State var record: SpeakingRecord
+    /// 用同样的题再练：关掉这个窗口后由口语页打开新的练习
+    var onRetry: ((SpeakingLaunch) -> Void)?
     @State private var grading = false
     @State private var error: String?
 
     var body: some View {
-        SpeakingRecordContent(record: record, grading: grading, error: error ?? record.error, onRegrade: regrade)
+        SpeakingRecordContent(record: record, grading: grading, error: error ?? record.error, onRegrade: regrade,
+                              onRetry: onRetry.map { cb in {
+                                  cb(SpeakingLaunch(mode: record.mode, topics: app.study.speakingTopics(ids: record.topicIds)))
+                                  dismiss()
+                              } })
             .frame(width: 940, height: 680)
     }
 
@@ -22,6 +29,8 @@ struct SpeakingRecordSheet: View {
                 app.study.saveSpeakingGrade(id: record.id, graderModel: res.model, report: res.report, raw: res.raw, error: nil)
             } catch {
                 self.error = error.localizedDescription
+                app.study.saveSpeakingGrade(id: record.id, graderModel: SpeakingSettings.graderModel ?? "", report: nil,
+                                            raw: (error as? Gemini.Failure)?.raw ?? "", error: error.localizedDescription)
             }
             grading = false
             if let r = app.study.speakingSession(id: record.id) {
@@ -38,10 +47,14 @@ struct SpeakingRecordContent: View {
     var grading = false
     var error: String?
     var onRegrade: (() -> Void)?
+    var onRetry: (() -> Void)?
     @State private var player: AVAudioPlayer?
     @State private var playing = false
     @State private var collected: Set<String> = []
     @State private var showTranscript = false
+    @State private var topics: [SpeakingTopic] = []
+    @State private var previous: SpeakingRecord?
+    @State private var openAnswers: Set<String> = []
 
     var body: some View {
         VStack(spacing: 0) {
@@ -49,12 +62,15 @@ struct SpeakingRecordContent: View {
             Divider().opacity(0.4)
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
+                    if !topics.isEmpty { topicsCard }
                     if let r = record.report {
                         scores(r)
+                        if let previous, let before = previous.report?.overall { comparison(before: before, now: r.overall, at: previous.startedAt) }
                         if !r.summary.isEmpty { GlassCard { Text(r.summary).font(.body).lineSpacing(4).textSelection(.enabled) } }
                         criteria(r)
                         if !r.pronunciation.isEmpty { pronunciation(r) }
                         if !r.fixes.isEmpty { fixes(r) }
+                        if !r.answers.isEmpty { answers(r) }
                         if !r.expressions.isEmpty { expressions(r) }
                         if !r.next.isEmpty {
                             GlassCard(tint: .speaking) {
@@ -71,6 +87,79 @@ struct SpeakingRecordContent: View {
         }
         .background(AmbientBackground(tint: .speaking))
         .onDisappear { player?.stop() }
+        .task(id: record.id) {
+            topics = app.study.speakingTopics(ids: record.topicIds)
+            previous = app.study.previousSpeakingSession(sameAs: record)
+        }
+    }
+
+    // MARK: 本次题目、同题对比、参考回答
+
+    private var topicsCard: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 8) {
+                Label("本次题目", systemImage: "list.bullet.rectangle").font(.headline)
+                ForEach(topics) { t in
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Text(t.part == 1 ? "Part 1" : (record.mode == .part3 ? "Part 3" : "Part 2"))
+                            .font(.caption.weight(.semibold)).foregroundStyle(Color.speaking)
+                            .frame(width: 46, alignment: .leading)
+                        Text(t.title).font(.callout).textSelection(.enabled)
+                    }
+                }
+            }
+        }
+    }
+
+    private func comparison(before: Double, now: Double, at: Date) -> some View {
+        let delta = now - before
+        return GlassCard(tint: delta > 0 ? .green : delta < 0 ? .orange : nil) {
+            HStack(spacing: 12) {
+                Image(systemName: delta > 0 ? "arrow.up.right.circle.fill" : delta < 0 ? "arrow.down.right.circle.fill" : "equal.circle.fill")
+                    .font(.title2).foregroundStyle(delta > 0 ? .green : delta < 0 ? .orange : .secondary)
+                Text("上次练同样的题（\(at.formatted(.dateTime.month().day()))）是 \(String(format: "%.1f", before)) 分，这次 \(String(format: "%.1f", now)) 分"
+                     + (delta == 0 ? "，持平" : (delta > 0 ? "，提高了 \(String(format: "%.1f", delta)) 分" : "，低了 \(String(format: "%.1f", -delta)) 分")))
+                    .font(.callout)
+                Spacer()
+            }
+        }
+    }
+
+    private func answers(_ r: SpeakingReport) -> some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Label("参考回答", systemImage: "text.quote").font(.headline)
+                    Text("按你的内容改成 7.5 分左右，可以照着再说一遍").font(.callout).foregroundStyle(.secondary)
+                    Spacer()
+                }
+                ForEach(r.answers, id: \.self) { a in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Button {
+                            withAnimation(.snappy(duration: 0.25)) {
+                                if openAnswers.contains(a.question) { openAnswers.remove(a.question) } else { openAnswers.insert(a.question) }
+                            }
+                        } label: {
+                            HStack(alignment: .firstTextBaseline) {
+                                Text(a.question).font(.callout.weight(.semibold)).multilineTextAlignment(.leading)
+                                Spacer(minLength: 8)
+                                Image(systemName: "chevron.down").font(.caption)
+                                    .rotationEffect(.degrees(openAnswers.contains(a.question) ? 180 : 0))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                        if openAnswers.contains(a.question) {
+                            Text(a.answer).font(.callout).lineSpacing(4).textSelection(.enabled)
+                                .padding(12)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color.speaking.opacity(0.06), in: .rect(cornerRadius: 10))
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private var header: some View {
@@ -90,6 +179,10 @@ struct SpeakingRecordContent: View {
                     Label(playing ? "暂停" : "听录音", systemImage: playing ? "pause.fill" : "play.fill")
                 }
                 .buttonStyle(.glass)
+            }
+            if let onRetry, record.report != nil {
+                Button(action: onRetry) { Label("同样的题再练一次", systemImage: "arrow.counterclockwise") }
+                    .buttonStyle(.glass)
             }
             Button("完成") { dismiss() }.buttonStyle(.glassProminent).keyboardShortcut(.defaultAction)
         }

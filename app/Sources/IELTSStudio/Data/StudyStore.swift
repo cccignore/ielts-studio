@@ -172,7 +172,15 @@ final class StudyStore {
           id INTEGER PRIMARY KEY AUTOINCREMENT, mode TEXT, started_at REAL, duration REAL, transcript TEXT,
           audio TEXT, live_model TEXT, grader_model TEXT, fc REAL, lr REAL, gra REAL, p REAL, overall REAL,
           report TEXT, error TEXT);
+        CREATE TABLE IF NOT EXISTS speaking_banks(
+          name TEXT PRIMARY KEY, season TEXT, source TEXT, imported_at REAL);
+        CREATE TABLE IF NOT EXISTS speaking_topics(
+          id INTEGER PRIMARY KEY AUTOINCREMENT, bank TEXT, part INTEGER, title TEXT, questions TEXT,
+          ending TEXT DEFAULT '', followups TEXT DEFAULT '[]', is_new INTEGER DEFAULT 0, sort INTEGER);
+        CREATE INDEX IF NOT EXISTS speaking_topics_bank ON speaking_topics(bank);
         """)
+        // 后加的列：已有的库里补上，列已存在时这句会失败，忽略
+        _ = try? db?.execute("ALTER TABLE speaking_sessions ADD COLUMN topics TEXT")
     }
 
     // MARK: 模考

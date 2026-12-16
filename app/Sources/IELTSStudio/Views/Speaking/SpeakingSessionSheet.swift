@@ -13,14 +13,14 @@ struct SpeakingSessionSheet: View {
     @State private var gradeError: String?
     @State private var confirmQuit = false
 
-    init(mode: SpeakingMode, topics: String) {
-        _session = State(initialValue: LiveSpeakingSession(mode: mode, topics: topics))
+    init(launch: SpeakingLaunch) {
+        _session = State(initialValue: LiveSpeakingSession(mode: launch.mode, topics: launch.topics))
     }
 
     var body: some View {
         Group {
             if let record, record.report != nil {
-                SpeakingRecordContent(record: record, onRegrade: nil)
+                SpeakingRecordContent(record: record, onRegrade: nil, onRetry: retry)
             } else if session.phase == .ended || recordId != nil {
                 gradingView
             } else {
@@ -194,8 +194,22 @@ struct SpeakingSessionSheet: View {
         let file = session.audioURL.lastPathComponent
         recordId = app.study.saveSpeakingSession(mode: session.mode, startedAt: session.startedAt,
                                                  duration: session.duration, turns: session.turns,
-                                                 audioFile: file, liveModel: session.liveModel)
+                                                 audioFile: file, liveModel: session.liveModel,
+                                                 topicIds: session.topics.map(\.id))
         grade()
+    }
+
+    /// 批改完在同一个窗口里用同样的题再考一次
+    private func retry() {
+        let next = LiveSpeakingSession(mode: session.mode, topics: session.topics)
+        next.onFinished = { save() }
+        withAnimation(.smooth(duration: 0.3)) {
+            record = nil
+            recordId = nil
+            gradeError = nil
+            session = next
+        }
+        next.start()
     }
 
     private func grade() {
@@ -208,8 +222,8 @@ struct SpeakingSessionSheet: View {
                 app.study.saveSpeakingGrade(id: id, graderModel: res.model, report: res.report, raw: res.raw, error: nil)
             } catch {
                 gradeError = error.localizedDescription
-                app.study.saveSpeakingGrade(id: id, graderModel: SpeakingSettings.graderModel ?? "", report: nil, raw: "",
-                                            error: error.localizedDescription)
+                app.study.saveSpeakingGrade(id: id, graderModel: SpeakingSettings.graderModel ?? "", report: nil,
+                                            raw: (error as? Gemini.Failure)?.raw ?? "", error: error.localizedDescription)
             }
             grading = false
             withAnimation(.smooth(duration: 0.35)) { record = app.study.speakingSession(id: id) }

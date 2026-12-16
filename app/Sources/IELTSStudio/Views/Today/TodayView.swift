@@ -6,6 +6,7 @@ struct TodayView: View {
     @AppStorage("examDate") private var examDate: Double = Date().addingTimeInterval(60 * 86400).timeIntervalSince1970
     @AppStorage("dailyListening") private var dailyListening = 2
     @AppStorage("dailyReading") private var dailyReading = 2
+    @AppStorage("targetBand") private var targetBand = 7.0
 
     @State private var listeningPlan: [UnitSummary] = []
     @State private var readingPlan: [UnitSummary] = []
@@ -15,6 +16,11 @@ struct TodayView: View {
     @State private var hotReading: [UnitSummary] = []
     @State private var newUnits: [UnitSummary] = []
     @State private var streak = 0
+    @State private var estimate = SkillEstimate()
+    @State private var speakingDone: [SpeakingRecord] = []
+    @State private var speakingPick: SpeakingLaunch?
+    @State private var speakingActive: SpeakingLaunch?
+    @State private var hasKey: Bool?
 
     private var daysLeft: Int {
         let cal = Calendar.current
@@ -26,6 +32,7 @@ struct TodayView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Metrics.sectionGap) {
                 hero
+                estimateSection
                 planSection
                 if !newUnits.isEmpty { newSection }
                 hotSection
@@ -35,6 +42,13 @@ struct TodayView: View {
         .scrollEdgeEffectStyle(.soft, for: .top)
         .pageChrome("今日", tint: .indigo)
         .onChange(of: "\(app.revision)-\(app.bankRevision)-\(dailyListening)-\(dailyReading)", initial: true) { load() }
+        .sheet(item: $speakingActive, onDismiss: load) { launch in
+            SpeakingSessionSheet(launch: launch).environment(app)
+        }
+        .task {
+            let has = await Task.detached { Gemini.key() != nil }.value
+            hasKey = has
+        }
     }
 
     // MARK: 头部
@@ -48,8 +62,9 @@ struct TodayView: View {
         }
     }
 
-    private var target: Int { dailyListening + dailyReading + 1 }
-    private var doneCount: Int { min(target, doneToday.count) }
+    /// 听力、阅读各几篇，写作一篇，口语一次
+    private var target: Int { dailyListening + dailyReading + 2 }
+    private var doneCount: Int { min(target, doneToday.count + min(1, speakingDone.count)) }
 
     private var hero: some View {
         HStack(alignment: .center, spacing: 0) {
@@ -114,6 +129,7 @@ struct TodayView: View {
                     planColumn(title: "听力", channel: "listening", items: listeningPlan, symbol: "headphones")
                     planColumn(title: "阅读", channel: "reading", items: readingPlan, symbol: "book.pages")
                     writingCard
+                    speakingCard
                     reviewCard
                 }
                 .fixedSize(horizontal: false, vertical: true)
@@ -187,6 +203,126 @@ struct TodayView: View {
             }
             .frame(maxHeight: .infinity, alignment: .topLeading)
         }
+    }
+
+    /// 口语：周日完整模考，其余日子 Part 1、2、3 轮流；题目从题库里挑没练过的，一天之内不变
+    private var speakingCard: some View {
+        planCard("口语", symbol: "mic", tint: .speaking,
+                 note: speakingDone.isEmpty ? speakingPick?.mode.title : "已完成 \(speakingDone.count)") {
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(speakingDone.prefix(2)) { r in
+                    HStack(spacing: 8) {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.correct)
+                        Text(r.mode.title).strikethrough(color: .secondary).foregroundStyle(.secondary)
+                        Spacer(minLength: 4)
+                        if let o = r.report?.overall {
+                            Text(String(format: "%.1f", o)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                if hasKey == false {
+                    Text("先在设置 › AI 口语 里填 Gemini API key").font(.callout).foregroundStyle(.secondary)
+                } else if let p = speakingPick {
+                    Text(p.summary.isEmpty ? p.mode.subtitle : p.summary)
+                        .font(.callout.weight(.medium)).lineLimit(3)
+                    Spacer(minLength: 0)
+                    Button { speakingActive = p } label: {
+                        Label(speakingDone.isEmpty ? "开始" : "再练一次", systemImage: "mic.fill")
+                    }
+                    .buttonStyle(.glass)
+                }
+            }
+            .frame(maxHeight: .infinity, alignment: .topLeading)
+        }
+    }
+
+    private var todaySpeakingMode: SpeakingMode {
+        let cal = Calendar.current
+        if cal.component(.weekday, from: Date()) == 1 { return .full }
+        return [SpeakingMode.part1, .part2, .part3][Int(SpeakingPlanner.todaySeed % 3)]
+    }
+
+    // MARK: 四科估分
+
+    private var estimateSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionHeader(title: "四科估分", subtitle: "按最近的成绩估算") {
+                Menu {
+                    ForEach(Array(stride(from: 5.0, through: 9.0, by: 0.5)), id: \.self) { b in
+                        Button(Band.text(b)) { targetBand = b }
+                    }
+                } label: {
+                    Label("目标 \(Band.text(targetBand))", systemImage: "target")
+                }
+                .menuStyle(.button).buttonStyle(.glass).fixedSize()
+            }
+            GlassEffectContainer(spacing: 4) {
+                HStack(spacing: Metrics.gap) {
+                    skillTile("听力", symbol: "headphones", tint: .channel("listening"), estimate.listening)
+                    skillTile("阅读", symbol: "book.pages", tint: .channel("reading"), estimate.reading)
+                    skillTile("写作", symbol: "pencil.and.scribble", tint: .channel("writing"), estimate.writing)
+                    skillTile("口语", symbol: "mic", tint: .speaking, estimate.speaking)
+                    overallTile
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    /// 离目标差得最多的一科
+    private var weakest: String? {
+        let list = [("听力", estimate.listening.band), ("阅读", estimate.reading.band),
+                    ("写作", estimate.writing.band), ("口语", estimate.speaking.band)]
+        return list.compactMap { n, b in b.map { (n, targetBand - $0) } }.filter { $0.1 > 0 }.max { $0.1 < $1.1 }?.0
+    }
+
+    private func skillTile(_ title: String, symbol: String, tint: Color, _ s: SkillEstimate.Skill) -> some View {
+        let isWeakest = weakest == title
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Label(title, systemImage: symbol).font(.callout).foregroundStyle(tint)
+                Spacer()
+                if isWeakest { Pill(text: "最需要补", color: .orange) }
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(s.band.map(Band.text) ?? "–")
+                    .font(.system(size: 26, weight: .bold, design: .rounded)).monospacedDigit()
+                    .contentTransition(.numericText())
+                if let b = s.band {
+                    let gap = targetBand - b
+                    Text(gap > 0 ? "差 \(Band.text(gap))" : "已达标")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(gap > 0 ? Color.orange : Color.correct)
+                }
+            }
+            Text(s.basis).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        }
+        .padding(.horizontal, 16).padding(.vertical, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .glassEffect(.regular.tint((isWeakest ? Color.orange : tint).opacity(isWeakest ? 0.14 : 0.08)),
+                     in: .rect(cornerRadius: Metrics.corner))
+    }
+
+    private var overallTile: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("总分", systemImage: "sum").font(.callout).foregroundStyle(.indigo)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(estimate.overall.map(Band.text) ?? "–")
+                    .font(.system(size: 26, weight: .heavy, design: .rounded)).monospacedDigit()
+                    .foregroundStyle(LinearGradient(colors: [.indigo, .cyan], startPoint: .leading, endPoint: .trailing))
+                if let o = estimate.overall {
+                    let gap = targetBand - o
+                    Text(gap > 0 ? "差 \(Band.text(gap))" : "已达标")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(gap > 0 ? Color.orange : Color.correct)
+                }
+            }
+            Text(estimate.overall == nil ? "四科都有成绩后计算" : "目标 \(Band.text(targetBand))")
+                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        }
+        .padding(.horizontal, 16).padding(.vertical, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .glassEffect(.regular.tint(Color.indigo.opacity(0.1)), in: .rect(cornerRadius: Metrics.corner))
     }
 
     private var reviewCard: some View {
@@ -269,6 +405,11 @@ struct TodayView: View {
         let cal = Calendar.current
         doneToday = app.study.recentAttempts(limit: 50).filter { cal.isDateInToday($0.startedAt) }
         streak = app.study.streak()
+        estimate = app.study.skillEstimate()
+        speakingDone = app.study.speakingToday()
+        // 今天练过之后换一组题，种子跟着练习次数变
+        speakingPick = SpeakingLaunch.make(todaySpeakingMode, study: app.study,
+                                           seed: SpeakingPlanner.todaySeed &+ UInt64(speakingDone.count))
         let progress = app.progress
         listeningPlan = plan(channel: "listening", count: dailyListening - doneToday.filter { $0.channel == "listening" }.count, progress: progress)
         readingPlan = plan(channel: "reading", count: dailyReading - doneToday.filter { $0.channel == "reading" }.count, progress: progress)

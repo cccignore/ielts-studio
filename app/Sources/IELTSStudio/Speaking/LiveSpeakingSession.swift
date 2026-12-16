@@ -23,7 +23,7 @@ final class LiveSpeakingSession {
     enum Phase: Equatable { case idle, connecting, live, ended, failed(String) }
 
     let mode: SpeakingMode
-    let topics: String
+    let topics: [SpeakingTopic]
     let startedAt = Date()
     let audioURL: URL
     let liveModel: String
@@ -78,7 +78,7 @@ final class LiveSpeakingSession {
     }()
     @ObservationIgnored private var examinerTurnDone = false
 
-    init(mode: SpeakingMode, topics: String) {
+    init(mode: SpeakingMode, topics: [SpeakingTopic]) {
         self.mode = mode
         self.topics = topics
         self.part = mode.startPart

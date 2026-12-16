@@ -5,6 +5,7 @@ struct SpeakingReport: Hashable {
     struct Issue: Hashable { var word: String; var issue: String }
     struct Fix: Hashable { var original: String; var better: String; var why: String }
     struct Expression: Hashable { var phrase: String; var meaning: String; var example: String }
+    struct Answer: Hashable { var question: String; var answer: String }
 
     var fc: Double
     var lr: Double
@@ -15,6 +16,8 @@ struct SpeakingReport: Hashable {
     var pronunciation: [Issue]
     var fixes: [Fix]
     var expressions: [Expression]
+    /// 按你的内容改成 7.5 分左右的参考回答
+    var answers: [Answer]
     var next: String
 
     /// 四项平均，按 0.5 分一档取整（6.25 记 6.5，6.75 记 7）
@@ -41,6 +44,7 @@ struct SpeakingReport: Hashable {
             pronunciation: list("pronunciation").map { Issue(word: str($0["word"]), issue: str($0["issue"])) },
             fixes: list("fixes").map { Fix(original: str($0["original"]), better: str($0["better"]), why: str($0["why"])) },
             expressions: list("expressions").map { Expression(phrase: str($0["phrase"]), meaning: str($0["meaning"]), example: str($0["example"])) },
+            answers: list("answers").map { Answer(question: str($0["question"]), answer: str($0["answer"])) }.filter { !$0.answer.isEmpty },
             next: str(o["next"]))
     }
 }
@@ -57,6 +61,8 @@ struct SpeakingRecord: Identifiable, Hashable {
     var report: SpeakingReport?
     var reportText: String
     var error: String?
+    /// 这次练的题库话题
+    var topicIds: [Int64] = []
 
     var audioURL: URL? {
         guard !audioPath.isEmpty else { return nil }
@@ -79,13 +85,14 @@ struct SpeakingRecord: Identifiable, Hashable {
 extension StudyStore {
     @discardableResult
     func saveSpeakingSession(mode: SpeakingMode, startedAt: Date, duration: Double, turns: [SpeakingTurn],
-                             audioFile: String, liveModel: String) -> Int64? {
+                             audioFile: String, liveModel: String, topicIds: [Int64] = []) -> Int64? {
         guard let db else { return nil }
         let json = (try? JSONEncoder().encode(turns)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
+        let topics = "[" + topicIds.map(String.init).joined(separator: ",") + "]"
         _ = try? db.execute("""
-            INSERT INTO speaking_sessions(mode,started_at,duration,transcript,audio,live_model)
-            VALUES(?,?,?,?,?,?)
-            """, [mode.rawValue, startedAt.timeIntervalSince1970, duration, json, audioFile, liveModel])
+            INSERT INTO speaking_sessions(mode,started_at,duration,transcript,audio,live_model,topics)
+            VALUES(?,?,?,?,?,?,?)
+            """, [mode.rawValue, startedAt.timeIntervalSince1970, duration, json, audioFile, liveModel, topics])
         return db.lastInsertRowID
     }
 
@@ -104,6 +111,24 @@ extension StudyStore {
         (try? db?.query("SELECT * FROM speaking_sessions WHERE id=?", [id]))?.first.map(speakingRecord)
     }
 
+    /// 同一组题、同一模式上一次批改过的练习，用来对比分数
+    func previousSpeakingSession(sameAs r: SpeakingRecord) -> SpeakingRecord? {
+        guard !r.topicIds.isEmpty else { return nil }
+        let key = r.topicIds.sorted()
+        let rows = (try? db?.query("""
+            SELECT * FROM speaking_sessions WHERE mode=? AND started_at < ? AND overall IS NOT NULL
+            ORDER BY started_at DESC LIMIT 200
+            """, [r.mode.rawValue, r.startedAt.timeIntervalSince1970])) ?? []
+        return rows.map(speakingRecord).first { $0.topicIds.sorted() == key }
+    }
+
+    /// 今天练过的口语
+    func speakingToday() -> [SpeakingRecord] {
+        let start = Calendar.current.startOfDay(for: Date()).timeIntervalSince1970
+        return ((try? db?.query("SELECT * FROM speaking_sessions WHERE started_at >= ? ORDER BY started_at DESC", [start])) ?? [])
+            .map(speakingRecord)
+    }
+
     func deleteSpeakingSession(_ r: SpeakingRecord) {
         _ = try? db?.execute("DELETE FROM speaking_sessions WHERE id=?", [r.id])
         if let u = r.audioURL { try? FileManager.default.removeItem(at: u) }
@@ -117,7 +142,7 @@ extension StudyStore {
             startedAt: Date(timeIntervalSince1970: r.double("started_at") ?? 0), duration: r.double("duration") ?? 0,
             turns: turns, audioPath: r.string("audio") ?? "", liveModel: r.string("live_model") ?? "",
             graderModel: r.string("grader_model") ?? "", report: raw.isEmpty ? nil : SpeakingReport.parse(raw),
-            reportText: raw, error: r.string("error"))
+            reportText: raw, error: r.string("error"), topicIds: Self.topicIds(r.string("topics")))
     }
 }
 
@@ -147,9 +172,9 @@ enum SpeakingGrader {
             Transcript:
             \(record.transcriptText)
             """])
-        let raw = try await Gemini.generate(model: model, key: key, system: SpeakingPrompts.graderSystem, parts: parts)
+        let raw = try await Gemini.generate(model: model, key: key, system: SpeakingPrompts.graderSystem, parts: parts, timeout: 300)
         guard let report = SpeakingReport.parse(raw) else {
-            throw Gemini.Failure(message: "批改结果的格式不对，请重试。")
+            throw Gemini.Failure(message: "批改结果的格式不对，请重试。", raw: raw)
         }
         return (model, report, raw)
     }

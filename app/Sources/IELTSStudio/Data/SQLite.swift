@@ -35,14 +35,34 @@ final class SQLiteDB {
 
     @discardableResult
     func execute(_ sql: String, _ params: [Any?] = []) throws -> Int {
+        try queue.sync { try run(sql, params) }
+    }
+
+    private func run(_ sql: String, _ params: [Any?] = []) throws -> Int {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else { throw DBError.prepare("\(errorMessage) — \(sql)") }
+        defer { sqlite3_finalize(stmt) }
+        bind(stmt, params)
+        let rc = sqlite3_step(stmt)
+        guard rc == SQLITE_DONE || rc == SQLITE_ROW else { throw DBError.step(errorMessage) }
+        return Int(sqlite3_changes(handle))
+    }
+
+    typealias Change = (sql: String, values: [Any?])
+
+    /// Each statement must change one row. A failed version check rolls back the whole batch.
+    func commitChanges(_ changes: [Change], conflict: String) throws {
         try queue.sync {
-            var stmt: OpaquePointer?
-            guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else { throw DBError.prepare("\(errorMessage) — \(sql)") }
-            defer { sqlite3_finalize(stmt) }
-            bind(stmt, params)
-            let rc = sqlite3_step(stmt)
-            guard rc == SQLITE_DONE || rc == SQLITE_ROW else { throw DBError.step(errorMessage) }
-            return Int(sqlite3_changes(handle))
+            _ = try run("BEGIN IMMEDIATE", [])
+            do {
+                for (sql, params) in changes {
+                    guard try run(sql, params) == 1 else { throw DBError.step(conflict) }
+                }
+                _ = try run("COMMIT", [])
+            } catch {
+                _ = try? run("ROLLBACK", [])
+                throw error
+            }
         }
     }
 

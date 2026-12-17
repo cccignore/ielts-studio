@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 /// 单词本：做题时收的生词，带离线词典释义、出处原句和原句音频；按间隔复习，可练拼写。
 struct VocabView: View {
     @Environment(AppModel.self) private var app
-    @AppStorage("vocabTab") private var tab = "words"
+    @AppStorage("vocabTab") private var tab = "daily"
     @State private var items: [VocabItem] = []
     @State private var selection: String?
     @State private var query = ""
@@ -62,7 +62,14 @@ struct VocabView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Metrics.gap) {
             header
-            if tab == "spelling" {
+            if tab == "daily" {
+                let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+                if term.isEmpty {
+                    DailyWordsView()
+                } else {
+                    WordBankSearch(term: term)
+                }
+            } else if tab == "spelling" {
                 SpellingView(embedded: true)
             } else if let mode = reviewing {
                 VocabReview(mode: mode, queue: VocabItem.reviewQueue(items, limit: 40)) {
@@ -85,7 +92,9 @@ struct VocabView: View {
         .frame(maxWidth: Metrics.maxWidth, maxHeight: .infinity, alignment: .topLeading)
         .frame(maxWidth: .infinity)
         .pageChrome("单词本", tint: tint)
-        .searchable(text: $query, placement: .toolbar, prompt: "搜索单词、释义、笔记")
+        .searchable(text: $query, placement: .toolbar,
+                    prompt: tab == "daily" ? "搜索内置词汇、释义、搭配" : "搜索单词、释义、笔记")
+        .onChange(of: tab) { query = "" }
         .vocabToast(scope: "vocab")
         .onChange(of: app.revision, initial: true) { reload() }
         .task {
@@ -93,6 +102,7 @@ struct VocabView: View {
             if let m = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["vocabReview"] as? String,
                let mode = VocabReviewMode(rawValue: m) {
                 reload()
+                tab = "words"
                 reviewing = mode
             }
         }
@@ -104,6 +114,7 @@ struct VocabView: View {
         PageHeader(title: "单词本", subtitle: subtitle, symbol: "character.book.closed", tint: tint) {
             HStack(spacing: 10) {
                 Picker("", selection: $tab) {
+                    Text("每日背词").tag("daily")
                     Text("生词").tag("words")
                     Text("答案词拼写").tag("spelling")
                 }
@@ -135,6 +146,7 @@ struct VocabView: View {
     }
 
     private var subtitle: String {
+        if tab == "daily" { return "雅思词汇 · 自动安排新词和复习" }
         guard stats.total > 0 else { return "做题时选中生词右键或 ⌘D 收进来，带释义和出处" }
         return "共 \(stats.total) 个 · 待复习 \(stats.due) · 已掌握 \(stats.mastered) · 今天复习了 \(stats.today)"
     }

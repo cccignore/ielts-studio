@@ -432,6 +432,8 @@ final class Speaker {
     static let shared = Speaker()
     private let synth = AVSpeechSynthesizer()
 
+    func stop() { synth.stopSpeaking(at: .immediate) }
+
     func say(_ text: String, rate: Float = 0.45) {
         // 调试截图时（-cdMute YES）不出声
         if UserDefaults.standard.bool(forKey: "cdMute") { return }

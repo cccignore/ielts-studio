@@ -115,8 +115,49 @@ final class StudyStore {
         db = try? SQLiteDB(path: databasePath ?? Paths.studyDB.path)
         _ = try? db?.executeScript("""
         PRAGMA journal_mode=WAL;
+        CREATE TABLE IF NOT EXISTS word_plans(
+          day REAL PRIMARY KEY, plan TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS word_reviews(
+          id INTEGER PRIMARY KEY AUTOINCREMENT, word TEXT NOT NULL, at REAL NOT NULL,
+          grade INTEGER NOT NULL, mode TEXT NOT NULL, seconds REAL NOT NULL, fresh INTEGER NOT NULL,
+          stability REAL NOT NULL, difficulty REAL NOT NULL, due REAL NOT NULL);
+        CREATE INDEX IF NOT EXISTS word_reviews_word_id ON word_reviews(word,id DESC);
+        CREATE INDEX IF NOT EXISTS word_reviews_at ON word_reviews(at);
+        CREATE TABLE IF NOT EXISTS word_rounds(
+          id TEXT PRIMARY KEY, version INTEGER NOT NULL, finished REAL, state TEXT NOT NULL);
+        CREATE UNIQUE INDEX IF NOT EXISTS word_round_active ON word_rounds((1)) WHERE finished IS NULL;
+        CREATE TABLE IF NOT EXISTS word_steps(
+          round_id TEXT NOT NULL, step INTEGER NOT NULL, word TEXT NOT NULL, phase TEXT NOT NULL,
+          at REAL NOT NULL, seconds REAL NOT NULL, grade INTEGER NOT NULL, PRIMARY KEY(round_id,step));
+        CREATE INDEX IF NOT EXISTS word_steps_at ON word_steps(at);
+        CREATE INDEX IF NOT EXISTS word_steps_word_phase ON word_steps(word,phase);
+        CREATE INDEX IF NOT EXISTS word_steps_word_time ON word_steps(word,at);
+        CREATE TABLE IF NOT EXISTS word_skill_steps(
+          round_id TEXT NOT NULL, step INTEGER NOT NULL, exercise TEXT NOT NULL, skill TEXT NOT NULL,
+          PRIMARY KEY(round_id,step), FOREIGN KEY(round_id,step) REFERENCES word_steps(round_id,step));
+        CREATE TABLE IF NOT EXISTS word_sentences(
+          fingerprint TEXT PRIMARY KEY, word TEXT NOT NULL, sentence TEXT NOT NULL,
+          answer TEXT NOT NULL, translation TEXT NOT NULL, source TEXT NOT NULL, used REAL);
+        CREATE INDEX IF NOT EXISTS word_sentences_word ON word_sentences(word,used);
+        CREATE TABLE IF NOT EXISTS word_use_rounds(
+          id TEXT PRIMARY KEY, version INTEGER NOT NULL, finished REAL, state TEXT NOT NULL);
+        CREATE UNIQUE INDEX IF NOT EXISTS word_use_active ON word_use_rounds((1)) WHERE finished IS NULL;
+        CREATE INDEX IF NOT EXISTS word_use_finished ON word_use_rounds(finished);
+        CREATE TABLE IF NOT EXISTS word_use_steps(
+          round_id TEXT NOT NULL, step INTEGER NOT NULL, at REAL NOT NULL, seconds REAL NOT NULL,
+          words TEXT NOT NULL, PRIMARY KEY(round_id,step));
+        CREATE INDEX IF NOT EXISTS word_use_at ON word_use_steps(at);
         CREATE TABLE IF NOT EXISTS daily_warmups(
           day REAL PRIMARY KEY, answers TEXT NOT NULL, score INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS daily_briefs(
+          id TEXT PRIMARY KEY, subject TEXT NOT NULL, minutes INTEGER NOT NULL,
+          state TEXT NOT NULL, version INTEGER NOT NULL, finished REAL);
+        CREATE INDEX IF NOT EXISTS daily_brief_time ON daily_briefs(finished);
+        CREATE UNIQUE INDEX IF NOT EXISTS daily_brief_draft ON daily_briefs(subject,minutes) WHERE finished IS NULL;
+        CREATE TABLE IF NOT EXISTS brief_pool(
+          fingerprint TEXT PRIMARY KEY, subject TEXT NOT NULL, focus TEXT NOT NULL,
+          prompt TEXT NOT NULL, created REAL NOT NULL, used_by TEXT);
+        CREATE INDEX IF NOT EXISTS brief_ready ON brief_pool(subject,focus,created) WHERE used_by IS NULL;
         CREATE TABLE IF NOT EXISTS coach_reports(
           provider TEXT, days INTEGER, summary TEXT, report TEXT, at REAL, PRIMARY KEY(provider,days));
         CREATE TABLE IF NOT EXISTS attempts(

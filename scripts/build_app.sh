@@ -34,6 +34,7 @@ fi
 cp "$ICNS" "$APP/Contents/Resources/AppIcon.icns"
 # 同步引擎随 App 打包，App 启动时装到数据文件夹
 cp "$ROOT/sync/ieltsync.py" "$APP/Contents/Resources/ieltsync.py"
+cp -R "$ROOT/app/Sources/IELTSStudio/WordBank" "$APP/Contents/Resources/"
 
 cat > "$APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>

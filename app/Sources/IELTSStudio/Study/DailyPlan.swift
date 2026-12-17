@@ -6,12 +6,16 @@ struct DailyGoals: Codable, Equatable {
     var reading = 2
     var writing = true
     var speaking = true
+    // Optional for overrides saved before daily vocabulary was added.
+    var wordMinutes: Int?
+    var minutes: Int { wordMinutes ?? 0 }
 
-    var total: Int { listening + reading + (writing ? 1 : 0) + (speaking ? 1 : 0) }
+    var total: Int { listening + reading + (writing ? 1 : 0) + (speaking ? 1 : 0) + (minutes > 0 ? 1 : 0) }
 
-    func completed(day: DayProgress, activity: DailyActivity) -> Int {
+    func completed(day: DayProgress, activity: DailyActivity, wordsDone: Bool = false) -> Int {
         day.tasks(listening: listening, reading: reading, writing: writing)
             + (speaking && activity.speakingCount > 0 ? 1 : 0)
+            + (minutes > 0 && wordsDone ? 1 : 0)
     }
 }
 

@@ -16,6 +16,7 @@ struct TodayEditor: View {
                 Stepper("阅读 \(goals.reading) 篇", value: $goals.reading, in: 0...6)
                 Toggle("写作 1 篇", isOn: $goals.writing)
                 Toggle("口语 1 次", isOn: $goals.speaking)
+                WordGoalToggle(minutes: Binding(get: { goals.minutes }, set: { goals.wordMinutes = $0 }))
             }.formStyle(.columns)
             HStack {
                 Button("恢复默认") { save(nil); dismiss() }
@@ -28,5 +29,12 @@ struct TodayEditor: View {
             }
         }
         .padding(24).frame(width: 410)
+    }
+}
+
+struct WordGoalToggle: View {
+    @Binding var minutes: Int
+    var body: some View {
+        Toggle("背词 1 轮 · 约 6 分钟", isOn: Binding(get: { minutes > 0 }, set: { minutes = $0 ? 6 : 0 }))
     }
 }

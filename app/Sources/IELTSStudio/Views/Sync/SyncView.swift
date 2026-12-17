@@ -190,6 +190,8 @@ struct SettingsView: View {
     @AppStorage("dailyReading") private var dailyReading = 2
     @AppStorage("dailyWriting") private var dailyWriting = true
     @AppStorage("dailySpeaking") private var dailySpeaking = true
+    @AppStorage("dailyWordMinutes") private var dailyWordMinutes = 6
+    @AppStorage("flexibleDailyPlan") private var flexible = true
     @AppStorage("passageFontSize") private var fontSize: Double = 17
     @AppStorage("examStyle") private var examStyle = "cd"
     @AppStorage("listeningStrict") private var strict = true
@@ -223,10 +225,16 @@ struct SettingsView: View {
                 }
             }
             Section("每日计划") {
+                Toggle("科研优先", isOn: $flexible)
+                Text("科研优先时，按每次空闲的 3–15 分钟安排练习，完成一项就达标。下方篇数保留为选做目标。")
+                    .font(.caption).foregroundStyle(.secondary)
                 Stepper("听力 \(dailyListening) 篇", value: $dailyListening, in: 0...8)
                 Stepper("阅读 \(dailyReading) 篇", value: $dailyReading, in: 0...6)
                 Toggle("写作 1 篇", isOn: $dailyWriting)
                 Toggle("口语 1 次", isOn: $dailySpeaking)
+                WordGoalToggle(minutes: $dailyWordMinutes)
+                Text("完成一轮即达标，每天不限轮数。关闭后仍可从单词本自由练习。")
+                    .font(.caption).foregroundStyle(.secondary)
                 Text("听读优先推荐近 30 天的薄弱题型。今天的临时调整到明天自动恢复为这里的目标。")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -248,6 +256,9 @@ struct SettingsView: View {
             Section("AI 辅导") {
                 LabeledContent("复盘讲题") { TutorPicker(selection: $explanationProvider) }
                 LabeledContent("弱项提升") { TutorPicker(selection: $diagnosisProvider) }
+                ExampleSourcePicker()
+                Text("开启背词练习后，所选 CLI 会按批次生成例句，使用对应账号额度。仅发送内置词条、释义和搭配。选「仅本地」可停用。")
+                    .font(.caption).foregroundStyle(.secondary)
                 Text("可分别选择服务。讲题会发送本篇材料与作答，弱项诊断只发送汇总。各自使用对应 CLI 账号额度。")
                     .font(.caption).foregroundStyle(.secondary)
             }

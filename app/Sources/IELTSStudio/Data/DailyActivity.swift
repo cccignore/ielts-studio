@@ -15,7 +15,7 @@ struct DailyActivity {
 extension StudyStore {
     // Opening a session or hearing only the examiner does not count as speaking.
     // A graded recording can be valid even when transcription failed.
-    private static let speakingActivity = """
+    static let speakingActivity = """
         SELECT started_at FROM speaking_sessions
         WHERE overall > 0 OR EXISTS (
             SELECT 1 FROM json_each(CASE WHEN json_valid(transcript) THEN transcript ELSE '[]' END) t
@@ -68,12 +68,16 @@ extension StudyStore {
                 UNION ALL SELECT updated_at FROM drafts WHERE done=1 AND words>0
                 UNION ALL SELECT at FROM review_log
                 UNION ALL SELECT at FROM vocab_log
+                UNION ALL SELECT at FROM word_reviews
+                UNION ALL SELECT at FROM word_steps
+                UNION ALL SELECT at FROM word_use_steps
                 UNION ALL SELECT at FROM spell_log
                 UNION ALL SELECT at FROM letter_log
                 UNION ALL SELECT at FROM dictation
                 UNION ALL SELECT at FROM dictation_history
                 UNION ALL \(Self.speakingActivity)
                 UNION ALL SELECT day FROM daily_warmups
+                UNION ALL SELECT finished FROM daily_briefs WHERE finished IS NOT NULL
             )
             SELECT DISTINCT CAST(julianday(date(?1,'unixepoch','localtime')) -
                            julianday(date(CAST(at AS INTEGER),'unixepoch','localtime')) AS INTEGER) AS ago

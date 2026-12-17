@@ -256,6 +256,17 @@ final class BankStore {
         return out
     }
 
+    /// 某个频道全部有答案的题：拼写练习统计高频答案词用
+    func answerRows(channel: String) -> [(unit: String, q: String, answer: String)] {
+        rows("""
+            SELECT k.unit_id, k.q_number, k.right_answer FROM answer_keys k JOIN units u ON u.unit_id=k.unit_id
+            WHERE u.channel=? AND u.removed=0 AND k.right_answer<>''
+            """, [channel]).compactMap { r in
+            guard let u = r.string("unit_id"), let q = r.string("q_number"), let a = r.string("right_answer") else { return nil }
+            return (u, q, a)
+        }
+    }
+
     func hotRows(channel: String) -> [HotRow] {
         guard let raw = rows("SELECT raw FROM hot_lists WHERE channel=? LIMIT 1", [channel]).first?.string("raw"),
               let d = raw.data(using: .utf8),

@@ -33,7 +33,8 @@ extension StudyStore {
                 (SELECT COUNT(*) FROM (\(Self.speakingActivity)) WHERE started_at>=?1 AND started_at<?2) speaking,
                 (SELECT COUNT(DISTINCT key) FROM review_log WHERE at>=?1 AND at<?2) wrong,
                 (SELECT COUNT(DISTINCT key) FROM vocab_log WHERE at>=?1 AND at<?2) vocab,
-                (SELECT COUNT(DISTINCT key) FROM spell_log WHERE at>=?1 AND at<?2) spelling,
+                (SELECT COUNT(DISTINCT key) FROM spell_log WHERE at>=?1 AND at<?2)
+                  + (SELECT COUNT(*) FROM letter_log WHERE at>=?1 AND at<?2) spelling,
                 (SELECT COUNT(*) FROM (
                     SELECT unit_id,sentence_index FROM dictation WHERE at>=?1 AND at<?2
                     UNION SELECT unit_id,sentence_index FROM dictation_history WHERE at>=?1 AND at<?2
@@ -68,6 +69,7 @@ extension StudyStore {
                 UNION ALL SELECT at FROM review_log
                 UNION ALL SELECT at FROM vocab_log
                 UNION ALL SELECT at FROM spell_log
+                UNION ALL SELECT at FROM letter_log
                 UNION ALL SELECT at FROM dictation
                 UNION ALL SELECT at FROM dictation_history
                 UNION ALL \(Self.speakingActivity)

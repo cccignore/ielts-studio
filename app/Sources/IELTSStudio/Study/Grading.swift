@@ -30,12 +30,14 @@ enum Grader {
             .replacingOccurrences(of: #"(?<=\d) (?=[ap]m\b)"#, with: "", options: .regularExpression)
     }
 
-    /// 字母之间的连字符可以写成空格，也可以省略：check-in / check in / checkin，e-mail / email
-    private static func forms(_ s: String) -> Set<String> {
+    /// 字母之间的连字符可以写成空格，也可以省略：check-in / check in / checkin，e-mail / email。
+    /// 英式和美式拼写都算对（colour / color，organise / organize）。
+    private static func forms(_ s: String, variants: Bool = true) -> Set<String> {
         let b = base(s)
         let hyphen = #"(?<=\p{L})-(?=\p{L})"#
-        return [b.replacingOccurrences(of: hyphen, with: " ", options: .regularExpression),
-                b.replacingOccurrences(of: hyphen, with: "", options: .regularExpression)]
+        let out: Set<String> = [b.replacingOccurrences(of: hyphen, with: " ", options: .regularExpression),
+                                b.replacingOccurrences(of: hyphen, with: "", options: .regularExpression)]
+        return variants ? out.union(out.map(SpellVariants.canonical)) : out
     }
 
     static func completeKeys(_ keys: [String: String], for numbers: [String]) -> Bool {
@@ -58,9 +60,14 @@ enum Grader {
     }
 
     static func textMatches(user: String, key: String) -> Bool {
+        textMatches(user: user, key: key, spellingVariants: true)
+    }
+
+    /// 不把英美拼写差异算作相同，拼写练习据此提示“保持一种拼法”
+    static func textMatches(user: String, key: String, spellingVariants: Bool) -> Bool {
         guard !base(user).isEmpty else { return false }
-        let u = forms(user)
-        return variants(key).contains { !forms($0).isDisjoint(with: u) }
+        let u = forms(user, variants: spellingVariants)
+        return variants(key).contains { !forms($0, variants: spellingVariants).isDisjoint(with: u) }
     }
 
     /// 选项题：答案可能是字母，也可能是选项文字（TRUE/FALSE/NOT GIVEN）

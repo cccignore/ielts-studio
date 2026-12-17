@@ -82,6 +82,9 @@ struct SpellCard: Identifiable, Hashable {
     var interval: Double
     var reps: Int
     var lapses: Int
+    /// answer：做过的听力答案词；mistake：做题拼错；core：高频答案词
+    var source = "answer"
+    var lastError: String? = nil
     var id: String { key }
 }
 
@@ -191,6 +194,7 @@ final class StudyStore {
         """)
         // 后加的列：已有的库里补上，列已存在时这句会失败，忽略
         _ = try? db?.execute("ALTER TABLE speaking_sessions ADD COLUMN topics TEXT")
+        migrateSpelling()
     }
 
     // MARK: 模考
@@ -291,14 +295,10 @@ final class StudyStore {
             rows = try? db?.query("SELECT * FROM spell_cards ORDER BY due")
         }
         guard let rows else { return [] }
-        return rows.map {
-            SpellCard(key: $0.string("key") ?? "", unitId: $0.string("unit_id") ?? "", qNumber: $0.string("q_number") ?? "",
-                      word: $0.string("word") ?? "", due: Date(timeIntervalSince1970: $0.double("due") ?? 0),
-                      interval: $0.double("interval") ?? 0, reps: $0.int("reps") ?? 0, lapses: $0.int("lapses") ?? 0)
-        }
+        return rows.map(Self.spellCard)
     }
 
-    func reviewSpell(_ c: SpellCard, correct: Bool, answer: String) {
+    func reviewSpell(_ c: SpellCard, correct: Bool, answer: String, error: SpellError? = nil) {
         let cal = Calendar.current
         var interval = c.interval
         var reps = c.reps
@@ -314,8 +314,8 @@ final class StudyStore {
         // 答错的当天稍后再出一次；答对按间隔推后
         let due = interval == 0 ? Date().addingTimeInterval(10 * 60)
             : cal.date(byAdding: .day, value: Int(interval), to: cal.startOfDay(for: Date()))!.addingTimeInterval(4 * 3600)
-        _ = try? db?.execute("UPDATE spell_cards SET due=?, interval=?, reps=?, lapses=? WHERE key=?",
-                             [due.timeIntervalSince1970, interval, reps, lapses, c.key])
+        _ = try? db?.execute("UPDATE spell_cards SET due=?, interval=?, reps=?, lapses=?, last_error=COALESCE(?,last_error) WHERE key=?",
+                             [due.timeIntervalSince1970, interval, reps, lapses, error?.rawValue, c.key])
         _ = try? db?.execute("INSERT INTO spell_log(key,at,correct,answer) VALUES(?,?,?,?)",
                              [c.key, Date().timeIntervalSince1970, correct ? 1 : 0, answer])
     }
@@ -375,6 +375,7 @@ final class StudyStore {
                       last_answer=excluded.last_answer, mastered=0
                     """, [key, unitId, o.qNumber, channel, o.typeKey, o.typeName, title,
                           Scheduler.startOfTomorrow.timeIntervalSince1970, o.user, Date().timeIntervalSince1970])
+                noteSpellingSlip(unitId: unitId, qNumber: o.qNumber, channel: channel, user: o.user, key: o.right, at: finished)
             }
         }
     }

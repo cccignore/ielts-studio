@@ -29,15 +29,26 @@ struct CoachSnapshot {
 
     var skills: [Skill] = []
     var scores: [String] = []
+    /// 拼错的类型（做题和拼写练习），按次数排序
+    var spelling: [SpellErrorCount] = []
+    /// 拼写练习第一次作答
+    var spellFirst = (correct: 0, total: 0)
     var count: Int { skills.reduce(0) { $0 + $1.total } }
-    var isEmpty: Bool { skills.isEmpty && scores.isEmpty }
-    var summary: String { (skills.map(\.line) + scores).joined(separator: "\n") }
+    var isEmpty: Bool { skills.isEmpty && scores.isEmpty && spelling.isEmpty && spellFirst.total == 0 }
+    var spellLine: String? {
+        guard !spelling.isEmpty || spellFirst.total > 0 else { return nil }
+        var s = "拼写（本地自动归类）："
+        s += spelling.isEmpty ? "无拼错记录" : spelling.map { "\($0.error.title) \($0.count)" }.joined(separator: "、")
+        if spellFirst.total > 0 { s += "；拼写练习第一次拼对 \(spellFirst.correct)/\(spellFirst.total)" }
+        return s
+    }
+    var summary: String { (skills.map(\.line) + scores + [spellLine].compactMap { $0 }).joined(separator: "\n") }
 
     static let system = """
     你是雅思学习教练。仅依据匿名统计，用中文 Markdown，最多 400 字。不要调用工具。
     先选最值得练的 1～2 项，引用题型原名、首答分子分母或评分样本量，结合错因和复习表现。
     首答与复习必须分开，少于 5 题或 3 次评分只作初步观察。没有错因标注时只提待验证假设。
-    不编造题目经历、具体错误、趋势、分数或目标。写作口语为 AI 估分。表现好时建议验证而非强找弱点。
+    不编造题目经历、具体错误、趋势、分数或目标。写作口语为 AI 估分，拼写错误类型由本地规则归类。表现好时建议验证而非强找弱点。
     给一份今天能做完的 20 分钟训练，列出步骤、时间和一个原创微练习（附核对要点），最后给出三天后用新题复测的标准。
     """
 
@@ -114,6 +125,9 @@ struct CoachSnapshot {
             }
             result.scores.append("\(kind) · \(row.int("n") ?? 0) 次批改均分 · " + parts.joined(separator: "  "))
         }
+        let since = Date(timeIntervalSince1970: cutoff)
+        result.spelling = store.spellErrorCounts(since: since).filter { $0.error != .blank }
+        result.spellFirst = store.spellFirstTry(since: since)
         return result
     }
 }

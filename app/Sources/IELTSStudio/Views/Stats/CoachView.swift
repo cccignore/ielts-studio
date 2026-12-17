@@ -15,6 +15,8 @@ struct CoachView: View {
     @State private var reviewing = false
     @State private var preview = false
     @State private var missing = false
+    @State private var lessonError: SpellError?
+    @AppStorage("vocabTab") private var vocabTab = "words"
 
     private var period: String { days == 0 ? "全部记录" : "近 \(days) 天" }
 
@@ -45,6 +47,7 @@ struct CoachView: View {
                     }
                 } else {
                     if !snapshot.skills.isEmpty { skills }
+                    if snapshot.spellLine != nil { spelling }
                     if !snapshot.scores.isEmpty {
                         GlassCard {
                             VStack(alignment: .leading, spacing: 12) {
@@ -68,6 +71,10 @@ struct CoachView: View {
         .sheet(isPresented: $reviewing, onDismiss: { app.refresh() }) {
             ReviewSessionView(queue: queue) { reviewing = false }.environment(app)
                 .frame(minWidth: 920, minHeight: 630)
+        }
+        .sheet(item: $lessonError, onDismiss: { app.refresh() }) { error in
+            SpellLessonView(error: error) { lessonError = nil }
+                .environment(app).padding(20).frame(width: 860, height: 600)
         }
         .alert("本机没有对应的题目或答案", isPresented: $missing) {
             Button("知道了", role: .cancel) {}
@@ -145,6 +152,44 @@ struct CoachView: View {
                                 }.buttonStyle(.glass).disabled(skill.cards.isEmpty)
                             }.frame(width: 110)
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    private var spelling: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("拼写 · 错误类型").font(.headline)
+            Text("做题时拼错的答案和拼写练习的第一次作答，按错误类型自动归类。同类错误出现 3 次后，拼写页会推荐规律专项。")
+                .font(.callout).foregroundStyle(.secondary)
+            GlassCard {
+                VStack(spacing: 12) {
+                    let top = snapshot.spelling.first?.count ?? 1
+                    ForEach(snapshot.spelling.prefix(6)) { e in
+                        HStack(spacing: 16) {
+                            Label(e.error.title, systemImage: e.error.symbol)
+                                .frame(width: 150, alignment: .leading)
+                            ProgressView(value: Double(e.count), total: Double(max(top, 1))).tint(.mint)
+                            Text("\(e.count) 次").monospacedDigit().foregroundStyle(.secondary).frame(width: 60, alignment: .trailing)
+                            Button("规律专项") { lessonError = e.error }
+                                .buttonStyle(.glass).disabled(e.error.lesson == nil).frame(width: 110)
+                        }
+                    }
+                    if snapshot.spelling.isEmpty {
+                        Text("\(period)没有拼错记录").foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    Divider()
+                    HStack {
+                        let first = snapshot.spellFirst
+                        Text(first.total > 0 ? "拼写练习第一次拼对 \(first.correct)/\(first.total)" : "\(period)还没有做拼写练习")
+                            .monospacedDigit().foregroundStyle(.secondary)
+                        Spacer()
+                        Button("去拼写练习") {
+                            vocabTab = "spelling"
+                            app.selection = .vocab
+                        }
+                        .buttonStyle(.glassProminent).tint(.mint)
                     }
                 }
             }

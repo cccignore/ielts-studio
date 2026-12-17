@@ -105,7 +105,7 @@ struct VocabView: View {
             HStack(spacing: 10) {
                 Picker("", selection: $tab) {
                     Text("生词").tag("words")
-                    Text("答案词拼写").tag("spelling")
+                    Text("拼写").tag("spelling")
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
@@ -135,6 +135,7 @@ struct VocabView: View {
     }
 
     private var subtitle: String {
+        if tab == "spelling" { return "听力填空最常见的失分是拼写和单复数，把答案词练到下意识拼对" }
         guard stats.total > 0 else { return "做题时选中生词右键或 ⌘D 收进来，带释义和出处" }
         return "共 \(stats.total) 个 · 待复习 \(stats.due) · 已掌握 \(stats.mastered) · 今天复习了 \(stats.today)"
     }

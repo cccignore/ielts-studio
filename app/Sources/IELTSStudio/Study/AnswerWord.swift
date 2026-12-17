@@ -3,7 +3,7 @@ import Foundation
 /// 答案词：填空题里的单词和短语（不含选项字母、判断题、数字和日期）
 enum AnswerWord {
     static func word(from key: String) -> String? {
-        guard SpellingView.isSpellable(key) else { return nil }
+        guard SpellCheck.isSpellable(key) else { return nil }
         let first = key.split(separator: "|").first.map(String.init) ?? key
         // “(the) river” 取 “river”
         let w = first.replacingOccurrences(of: #"\([^)]*\)"#, with: "", options: .regularExpression)

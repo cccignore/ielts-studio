@@ -11,6 +11,7 @@ struct TodayView: View {
     @AppStorage("dailySpeaking") private var dailySpeaking = true
     @AppStorage("todayOverride") private var adjustment = Data()
     @AppStorage("examStyle") private var examStyle = "cd"
+    @AppStorage("vocabTab") private var vocabTab = "words"
 
     @State private var estimate = SkillEstimate()
     @State private var speakingDone: [SpeakingRecord] = []
@@ -33,16 +34,18 @@ struct TodayView: View {
     private var hasBank: Bool { catalog != nil }
     @State private var loading = true
 
-    private enum PanelKind { case edit, wrong, vocab, warmup }
+    private enum PanelKind { case edit, wrong, vocab, warmup, spelling }
     /// 弹窗要用的数据跟着弹窗一起传，避免弹窗读到上一次（或空）的队列
     private enum Panel: Identifiable {
-        case edit(Date), wrong([ReviewCard]), vocab([VocabItem]), warmup(Date)
+        case edit(Date), wrong([ReviewCard]), vocab([VocabItem]), warmup(Date), spelling([SpellItem]), lesson(SpellError)
         var id: String {
             switch self {
             case .edit: "edit"
             case .wrong: "wrong"
             case .vocab: "vocab"
             case .warmup: "warmup"
+            case .spelling: "spelling"
+            case .lesson(let e): "lesson-" + e.rawValue
             }
         }
     }
@@ -112,6 +115,12 @@ struct TodayView: View {
                     .environment(app).frame(width: 800, height: 580)
             case .warmup(let date):
                 DailyWarmupView(date: date) { panel = nil }.environment(app)
+            case .spelling(let items):
+                SpellSessionView(items: items, title: "今日拼写", onLesson: { panel = .lesson($0) }) { panel = nil }
+                    .environment(app).padding(20).frame(width: 860, height: 600)
+            case .lesson(let error):
+                SpellLessonView(error: error) { panel = nil }
+                    .environment(app).padding(20).frame(width: 860, height: 600)
             }
         }
     }
@@ -132,6 +141,14 @@ struct TodayView: View {
         case .vocab:
             let queue = VocabItem.reviewQueue(app.study.vocabItems(), limit: 10)
             if queue.isEmpty { app.selection = .vocab } else { panel = .vocab(queue) }
+        case .spelling:
+            let items = app.todaySpelling()
+            if items.isEmpty {
+                vocabTab = "spelling"
+                app.selection = .vocab
+            } else {
+                panel = .spelling(items)
+            }
         }
     }
 
@@ -312,6 +329,10 @@ struct TodayView: View {
         } else if app.vocabDue > 0 && activity.vocabCount == 0 {
             next("到期复习", "回想 \(min(10, app.vocabDue)) 个单词", "结合收词时的原句，先回忆，再核对。", "开始认词", symbol: "character.book.closed") {
                 show(.vocab)
+            }
+        } else if app.spellDue > 0 && activity.spellCount == 0 {
+            next("今日拼写", "拼写 \(min(SpellPlan.limit, app.spellDue)) 个词", "先听再写，拼错先看提示自己改，约 6 分钟。", "开始拼写", symbol: "character.cursor.ibeam") {
+                show(.spelling)
             }
         } else {
             let completed = target > 0 && doneCount >= target
@@ -515,10 +536,13 @@ struct TodayView: View {
                 Text("复习与加练").font(.headline)
                 shortcut(.wrongBook, app.dueCount > 0 ? "\(app.dueCount) 题到期" : "无到期") { show(.wrong) }
                 shortcut(.vocab, app.vocabDue > 0 ? "\(app.vocabDue) 词到期" : "无到期") { show(.vocab) }
+                shortcut(.vocab, app.spellDue > 0 ? "\(app.spellDue) 个到期" : "加练", title: "今日拼写",
+                         symbol: "character.cursor.ibeam") { show(.spelling) }
                 if !listeningPlan.isEmpty || !readingPlan.isEmpty || writingPick != nil ||
                     (goals.speaking && activity.speakingCount == 0) ||
                     (app.dueCount > 0 && activity.wrongCount == 0 && hasBank) ||
-                    (app.vocabDue > 0 && activity.vocabCount == 0) {
+                    (app.vocabDue > 0 && activity.vocabCount == 0) ||
+                    (app.spellDue > 0 && activity.spellCount == 0) {
                     shortcut(.reading, warmupScore.map { "首答 \($0)/3" } ?? "3 道题", title: "阅读热身") { show(.warmup) }
                 }
                 Divider()
@@ -541,10 +565,11 @@ struct TodayView: View {
         }
     }
 
-    private func shortcut(_ item: SidebarItem, _ detail: String, title: String? = nil, action: @escaping () -> Void) -> some View {
+    private func shortcut(_ item: SidebarItem, _ detail: String, title: String? = nil, symbol: String? = nil,
+                          action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 8) {
-                Image(systemName: item.symbol).foregroundStyle(.indigo).frame(width: 20)
+                Image(systemName: symbol ?? item.symbol).foregroundStyle(.indigo).frame(width: 20)
                 Text(title ?? item.title)
                 Spacer()
                 Text(detail).font(.callout.monospacedDigit()).foregroundStyle(.secondary)

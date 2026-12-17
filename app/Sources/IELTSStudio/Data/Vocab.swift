@@ -432,6 +432,12 @@ final class Speaker {
     static let shared = Speaker()
     private let synth = AVSpeechSynthesizer()
 
+    /// 拼写练习的朗读语速（设置里可调）
+    static var practiceRate: Double {
+        let v = UserDefaults.standard.double(forKey: "spellRate")
+        return v > 0 ? v : 0.45
+    }
+
     func say(_ text: String, rate: Float = 0.45) {
         // 调试截图时（-cdMute YES）不出声
         if UserDefaults.standard.bool(forKey: "cdMute") { return }
@@ -441,4 +447,21 @@ final class Speaker {
         u.rate = rate
         synth.speak(u)
     }
+
+    /// 用 SSML 朗读（逐个读字母）；系统不接受这段 SSML 时读纯文本
+    func say(ssml body: String, fallback: String, rate: Double) {
+        if UserDefaults.standard.bool(forKey: "cdMute") { return }
+        synth.stopSpeaking(at: .immediate)
+        let u: AVSpeechUtterance
+        if let s = AVSpeechUtterance(ssmlRepresentation: SSML.document(body, rate: rate)) {
+            u = s
+        } else {
+            u = AVSpeechUtterance(string: fallback)
+            u.rate = Float(rate)
+        }
+        u.voice = AVSpeechSynthesisVoice(language: "en-GB")
+        synth.speak(u)
+    }
+
+    func stop() { synth.stopSpeaking(at: .immediate) }
 }

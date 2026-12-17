@@ -57,6 +57,10 @@ final class AppModel {
     var dueCount = 0
     /// 单词本里今天到期的词
     var vocabDue = 0
+    /// 到期的拼写词
+    var spellDue = 0
+    /// 交卷次数变了才重新收集答案词
+    @ObservationIgnored private var seededAttempts = -1
 
     init() {
         Paths.ensure()
@@ -92,6 +96,12 @@ final class AppModel {
         progress = study.progress()
         dueCount = study.dueCards().count
         vocabDue = study.vocabDueCount()
+        let attempts: Int = study.db?.scalar("SELECT COUNT(*) FROM attempts") ?? 0
+        if attempts != seededAttempts {
+            seededAttempts = attempts
+            seedSpelling()
+        }
+        spellDue = study.spellDueCount()
         revision += 1
     }
 

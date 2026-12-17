@@ -11,6 +11,7 @@ let package = Package(
         .executableTarget(
             name: "IELTSStudio",
             path: "Sources/IELTSStudio",
+            resources: [.copy("WordBank")],
             swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: [.linkedLibrary("sqlite3")]
         ),

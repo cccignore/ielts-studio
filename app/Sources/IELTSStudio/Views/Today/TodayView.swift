@@ -9,6 +9,8 @@ struct TodayView: View {
     @AppStorage("targetBand") private var targetBand = 7.0
     @AppStorage("dailyWriting") private var dailyWriting = true
     @AppStorage("dailySpeaking") private var dailySpeaking = false
+    @AppStorage("dailyWordMinutes") private var dailyWordMinutes = 6
+    @AppStorage("flexibleDailyPlan") private var flexible = true
     @AppStorage("todayOverride") private var adjustment = Data()
     @AppStorage("examStyle") private var examStyle = "cd"
 
@@ -21,7 +23,15 @@ struct TodayView: View {
     @State private var now = Date()
     @State private var day = DayProgress()
     @State private var activity = DailyActivity()
+    @State private var plan: FlexiblePlan?
+    @State private var brief: BriefRound?
+    @State private var generator = BriefGenerator()
+    @State private var briefError = false
     @State private var warmupScore: Int?
+    @State private var wordDay: RoundDashboard?
+    @State private var practicingWords = false
+    @State private var applyingWords = false
+    private var needsWords: Bool { goals.minutes > 0 && wordDay?.available == true && wordDay?.complete == false }
     @State private var weak: [CoachSnapshot.Skill] = []
     @State private var listeningPlan: [DailyBank.Pick] = []
     @State private var readingPlan: [DailyBank.Pick] = []
@@ -43,12 +53,20 @@ struct TodayView: View {
     @State private var panelDate = Date()
 
     private var defaults: DailyGoals {
-        DailyGoals(listening: dailyListening, reading: dailyReading, writing: dailyWriting, speaking: dailySpeaking)
+        DailyGoals(listening: dailyListening, reading: dailyReading, writing: dailyWriting, speaking: dailySpeaking,
+                   wordMinutes: dailyWordMinutes)
     }
     private var custom: DailyGoals? { DayOverride.goals(in: adjustment, on: now) }
     private var goals: DailyGoals { custom ?? defaults }
-    private var target: Int { goals.total }
-    private var doneCount: Int { goals.completed(day: day, activity: activity) }
+    private var target: Int {
+        goals.total - (goals.minutes > 0 && wordDay?.available == false && wordDay?.complete == false ? 1 : 0)
+    }
+    private var doneCount: Int { goals.completed(day: day, activity: activity, wordsDone: wordDay?.complete == true) }
+    private var reached: Bool { plan?.activity.completed == true }
+    private var progressLabel: String {
+        if flexible { return plan == nil ? "—" : reached ? "已达标" : "0/1" }
+        return target == 0 ? "自由" : "\(doneCount)/\(target)"
+    }
     private var daysLeft: Int {
         let cal = Calendar.current
         return cal.dateComponents([.day], from: cal.startOfDay(for: now),
@@ -61,9 +79,10 @@ struct TodayView: View {
         let reserved: Set<String>
         let goals: DailyGoals
         let style: String
+        let exam: Double
     }
     private var loadKey: LoadKey {
-        LoadKey(study: app.revision, bank: app.bankRevision, reserved: app.openRetestUnits, goals: goals, style: examStyle)
+        LoadKey(study: app.revision, bank: app.bankRevision, reserved: app.openRetestUnits, goals: goals, style: examStyle, exam: examDate)
     }
 
     var body: some View {
@@ -82,11 +101,32 @@ struct TodayView: View {
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in refresh() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refresh() }
         .task(id: loadKey) { await load() }
+        .onWordReviewDue(wordDay?.refreshAt) {
+            if !practicingWords {
+                let date = Date()
+                loadWords(on: date)
+                loadPlan(on: date)
+            }
+        }
+        .onChange(of: generator.revision) { _, _ in loadPlan(on: Date()) }
+        .onDisappear { if generator.running { generator.cancel() } }
+        .sheet(item: $brief, onDismiss: refresh) { round in
+            BriefPracticeView(round: round).environment(app)
+        }
+        .alert("暂时无法读取短练，请检查本地题库和学习记录。", isPresented: $briefError) {
+            Button("好", role: .cancel) {}
+        }
         .sheet(item: $speakingActive, onDismiss: refresh) { launch in
             SpeakingSessionSheet(launch: launch).environment(app)
         }
         .task {
             hasKey = await Task.detached { Gemini.key() != nil }.value
+        }
+        .sheet(isPresented: $practicingWords, onDismiss: refresh) {
+            WordSession().environment(app)
+        }
+        .sheet(isPresented: $applyingWords, onDismiss: refresh) {
+            WordUseHome().environment(app)
         }
         .sheet(item: $panel, onDismiss: refresh) { selected in
             switch selected {
@@ -111,15 +151,32 @@ struct TodayView: View {
         app.refresh()
     }
 
+    private func start(_ step: BreakStep) {
+        switch step.task {
+        case .skill(let subject):
+            do { brief = try app.study.currentBrief(subject, minutes: step.minutes) }
+            catch { briefError = true }
+        case .words: practicingWords = true
+        case .applied: applyingWords = true
+        case .warmup: show(.warmup)
+        case .mistakes: show(.wrong)
+        case .notebook: show(.vocab)
+        }
+    }
+
     private func show(_ sheet: Panel) {
         panelDate = Date()
         switch sheet {
         case .wrong:
-            wrongQueue = Array(app.study.dueCards().prefix(5))
+            wrongQueue = flexible ? reviewableCards() : Array(app.study.dueCards().prefix(5))
             guard !wrongQueue.isEmpty else { app.selection = .wrongBook; return }
         case .vocab:
             vocabQueue = VocabItem.reviewQueue(app.study.vocabItems(), limit: 10)
-            guard !vocabQueue.isEmpty else { app.selection = .vocab; return }
+            guard !vocabQueue.isEmpty else {
+                UserDefaults.standard.set("words", forKey: "vocabTab")
+                app.selection = .vocab
+                return
+            }
         case .warmup, .edit: break
         }
         panel = sheet
@@ -168,10 +225,10 @@ struct TodayView: View {
             metric("今日整篇", "\(day.completed)", unit: "篇", color: .green)
             heroDivider
             ZStack {
-                ProgressRing(value: Double(doneCount) / Double(max(target, 1)), color: .indigo, lineWidth: 7)
+                ProgressRing(value: flexible ? (reached ? 1 : 0) : Double(doneCount) / Double(max(target, 1)), color: .indigo, lineWidth: 7)
                 VStack(spacing: 0) {
-                    Text(target == 0 ? "自由" : "\(doneCount)/\(target)").font(.system(size: 17, weight: .bold, design: .rounded)).monospacedDigit()
-                    Text("今日任务").font(.system(size: 9)).foregroundStyle(.secondary)
+                    Text(progressLabel).font(.system(size: 17, weight: .bold, design: .rounded)).monospacedDigit()
+                    Text(flexible ? "一轮达标" : "今日任务").font(.system(size: 9)).foregroundStyle(.secondary)
                 }
             }
             .frame(width: 72, height: 72)
@@ -201,21 +258,69 @@ struct TodayView: View {
 
     private var planSection: some View {
         VStack(alignment: .leading, spacing: 14) {
-            SectionHeader(title: "今日计划", subtitle: custom == nil ? "弱项优先 · 近 30 天" : "已临时调整 · 明天恢复默认") {
-                Button { show(.edit) } label: { Label("调整今天", systemImage: "slider.horizontal.3") }
-                    .buttonStyle(.glass)
+            SectionHeader(title: "今日计划", subtitle: planSubtitle) {
+                Picker("计划方式", selection: $flexible) {
+                    Text("科研优先").tag(true)
+                    Text("按篇计划").tag(false)
+                }.labelsHidden().pickerStyle(.segmented).frame(width: 186)
+                if !flexible { adjustGoals }
             }
-            if loading {
-                ProgressView("正在选题…").frame(maxWidth: .infinity, minHeight: 92)
+            if flexible {
+                if let plan {
+                    BreakPlanView(plan: plan, generator: generator, start: start)
+                        .id(Calendar.current.startOfDay(for: now))
+                } else {
+                    HStack {
+                        Text("正在读取最近的学习记录…")
+                        Button("重新读取") { refresh() }
+                    }
+                }
+                DisclosureGroup("整篇练习与复习 · 选做") {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Text("沿用按篇目标，不影响今日达标。").foregroundStyle(.secondary)
+                            Spacer()
+                            adjustGoals
+                        }
+                        fullPlan
+                    }.padding(.top, 12)
+                }.padding(.horizontal, 6)
             } else {
-                suggestion
+                if loading {
+                    ProgressView("正在选题…").frame(maxWidth: .infinity, minHeight: 92)
+                } else {
+                    suggestion
+                }
+                fullPlan
             }
+        }
+    }
+
+    private var planSubtitle: String {
+        if flexible {
+            return reached ? "今天已达标 · 有空再加练" : "完成一项就达标 · 其余随时选做"
+        }
+        return custom == nil ? "弱项优先 · 近 30 天" : "已临时调整 · 明天恢复默认"
+    }
+
+    private var adjustGoals: some View {
+        Button { show(.edit) } label: { Label("调整今天", systemImage: "slider.horizontal.3") }
+            .buttonStyle(.glass)
+    }
+
+    private var fullPlan: some View {
+        VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: Metrics.gap) {
                 GlassCard {
                     VStack(alignment: .leading, spacing: 14) {
                         Text("计划进度").font(.headline)
                         if target == 0 {
                             Text("今天自由练习，学习记录照常保存。").foregroundStyle(.secondary)
+                        }
+                        if goals.minutes > 0, let wordDay {
+                            wordProgress(wordDay)
+                        } else if goals.minutes > 0 && !loading {
+                            Text("无法读取每日词库，请在单词本中重试。").foregroundStyle(.orange)
                         }
                         if goals.listening > 0 {
                             subject(.listening, count: goals.listening, picks: listeningPlan)
@@ -250,6 +355,32 @@ struct TodayView: View {
                 Text("今天还完成了 " + extraActivity).font(.callout).foregroundStyle(.secondary)
                     .padding(.horizontal, 6)
             }
+        }
+    }
+
+    private func wordProgress(_ info: RoundDashboard) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 10) {
+                Image(systemName: "character.book.closed.fill").foregroundStyle(.orange).frame(width: 20)
+                Text("每日背词").font(.body.weight(.medium))
+                ProgressView(value: info.complete ? 1 : info.round.progress)
+                    .tint(.orange).padding(.horizontal, 8)
+                Text(info.complete ? (info.count == 0 ? "已达标" : "已学 \(info.count) 轮") : "0/1 轮")
+                    .monospacedDigit().foregroundStyle(.secondary)
+                if info.complete { Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.correct) }
+            }
+            HStack {
+                Text(info.subtitle).font(.callout).foregroundStyle(.secondary).lineLimit(2)
+                Spacer()
+                Button("语境实练") { applyingWords = true }.help("短文串词、整句听写和自主造句")
+                if info.available {
+                    Button(info.button) { practicingWords = true }.buttonStyle(.glassProminent).tint(.orange)
+                }
+                Button {
+                    UserDefaults.standard.set("daily", forKey: "vocabTab")
+                    app.selection = .vocab
+                } label: { Image(systemName: "chart.bar") }.help("查看每日词汇和学习统计")
+            }.buttonStyle(.glass).padding(.leading, 30)
         }
     }
 
@@ -298,6 +429,10 @@ struct TodayView: View {
                 next("今日口语", "完成一次口语练习", "进入口语页选择话题并检查语音设置。", "去练口语", symbol: "mic") {
                     app.selection = .speaking
                 }
+            }
+        } else if needsWords, let info = wordDay {
+            next("每日背词 · 约 6 分钟", info.subtitle, info.detail, info.button, symbol: "character.book.closed.fill") {
+                practicingWords = true
             }
         } else if app.vocabDue > 0 && activity.vocabCount == 0 {
             next("到期复习", "回想 \(min(10, app.vocabDue)) 个单词", "结合收词时的原句，先回忆，再核对。", "开始认词", symbol: "character.book.closed") {
@@ -505,7 +640,7 @@ struct TodayView: View {
                 Text("复习与加练").font(.headline)
                 shortcut(.wrongBook, app.dueCount > 0 ? "\(app.dueCount) 题到期" : "无到期") { show(.wrong) }
                 shortcut(.vocab, app.vocabDue > 0 ? "\(app.vocabDue) 词到期" : "无到期") { show(.vocab) }
-                if !listeningPlan.isEmpty || !readingPlan.isEmpty || writingPick != nil ||
+                if needsWords || !listeningPlan.isEmpty || !readingPlan.isEmpty || writingPick != nil ||
                     (goals.speaking && activity.speakingCount == 0) ||
                     (app.dueCount > 0 && activity.wrongCount == 0 && hasBank) ||
                     (app.vocabDue > 0 && activity.vocabCount == 0) {
@@ -599,12 +734,38 @@ struct TodayView: View {
         }
     }
 
+    private func loadWords(on date: Date) {
+        wordDay = goals.minutes > 0 ? try? app.study.roundDashboard(exam: examDate > 0 ? Date(timeIntervalSince1970: examDate) : nil, on: date) : nil
+    }
+
+    private func reviewableCards() -> [ReviewCard] {
+        guard app.dueCount > 0, app.bank.isReady else { return [] }
+        return Array(app.study.dueCards().lazy.filter { card in
+            let keys = app.bank.answerKeys(card.unitId)
+            guard keys[card.qNumber] != nil, let unit = app.bank.loadExam(card.unitId),
+                  let group = unit.groups.first(where: { $0.questionNumbers.contains(card.qNumber) }) else { return false }
+            return Grader.completeKeys(keys, for: group.kind == .multiple ? group.questionNumbers : [card.qNumber])
+        }.prefix(5))
+    }
+
+    private func loadPlan(on date: Date) {
+        guard var recent = try? app.study.breakActivity(on: date) else { plan = nil; return }
+        if wordDay?.legacyComplete == true { recent.otherPractice = true }
+        let use = wordDay.flatMap { try? app.study.wordUsePlan($0) }
+        plan = FlexiblePlan(activity: recent, weak: weak.compactMap { BriefSubject(rawValue: $0.channel) },
+                            dueWords: wordDay?.day.due.count ?? 0, wordsAvailable: wordDay?.available == true,
+                            resumeWords: wordDay?.resuming == true, resumeApplied: use?.current != nil,
+                            appliedAvailable: use?.local != nil, wrong: reviewableCards().count,
+                            notebook: app.vocabDue, profile: (try? app.study.briefProfile(on: date)) ?? .init())
+    }
+
     private func load() async {
         let date = Date()
         now = date
         day = app.study.dayProgress(on: date)
         warmupScore = app.study.warmupScore(on: date)
         activity = app.study.dailyActivity(on: date)
+        loadWords(on: date)
         estimate = app.study.skillEstimate()
         speakingDone = app.study.speakingToday().filter { record in
             (record.report?.overall ?? 0) > 0 || record.turns.contains {
@@ -614,6 +775,7 @@ struct TodayView: View {
         speakingPick = SpeakingLaunch.make(todaySpeakingMode, study: app.study,
                                             seed: SpeakingPlanner.todaySeed &+ UInt64(activity.speakingCount))
         weak = DailyPlan.priorities((try? CoachSnapshot.read(store: app.study, days: 30, now: date).skills) ?? [])
+        loadPlan(on: date)
         loading = true
         if catalog?.revision != app.bankRevision {
             let fresh = await DailyBank.catalog(revision: app.bankRevision)

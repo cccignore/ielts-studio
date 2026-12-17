@@ -5,7 +5,7 @@ struct DailyGoals: Codable, Equatable {
     var listening = 2
     var reading = 2
     var writing = true
-    var speaking = false
+    var speaking = true
 
     var total: Int { listening + reading + (writing ? 1 : 0) + (speaking ? 1 : 0) }
 

@@ -189,7 +189,7 @@ struct SettingsView: View {
     @AppStorage("dailyListening") private var dailyListening = 2
     @AppStorage("dailyReading") private var dailyReading = 2
     @AppStorage("dailyWriting") private var dailyWriting = true
-    @AppStorage("dailySpeaking") private var dailySpeaking = false
+    @AppStorage("dailySpeaking") private var dailySpeaking = true
     @AppStorage("passageFontSize") private var fontSize: Double = 17
     @AppStorage("examStyle") private var examStyle = "cd"
     @AppStorage("listeningStrict") private var strict = true

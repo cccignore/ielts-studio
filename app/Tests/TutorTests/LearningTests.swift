@@ -13,10 +13,13 @@ final class LearningTests: XCTestCase {
     private func unit() throws -> ExamUnit { try JSONDecoder().decode(ExamUnit.self, from: Data(reading.utf8)) }
 
     func testTextGrading() {
-        for (a,b) in [("15","1.5"),("5",".5"),("3.50","350"),("nowhere","now here"),("dogs","dog's"),("18","-18"),("3-5","35"),("trees","tree")] {
+        for (a,b) in [("15","1.5"),("5",".5"),("3.50","350"),("nowhere","now here"),("dogs","dog's"),("18","-18"),("3-5","35"),("trees","tree"),
+                      ("carpark","car park"),("9","9am"),("9.30","930"),("a.m","pm")] {
             XCTAssertFalse(Grader.textMatches(user:a,key:b),a)
         }
-        for (a,b) in [("  Check   IN ","check-in"),("River.","(the) river"),("blue","red|blue"),("don't","don’t"),("1.5","1.5")] {
+        for (a,b) in [("  Check   IN ","check-in"),("River.","(the) river"),("blue","red|blue"),("don't","don’t"),("1.5","1.5"),
+                      ("checkin","check-in"),("email","e-mail"),("e mail","e-mail"),("e-mail","email"),("UK","U.K."),("U.K.","UK"),
+                      ("9am","9 am"),("9 a.m.","9am"),("9.30 pm","9.30pm"),("7 P.M.","7pm"),("St.Mary's","St Mary's|st.mary's")] {
             XCTAssertTrue(Grader.textMatches(user:a,key:b),a)
         }
     }
@@ -54,6 +57,52 @@ final class LearningTests: XCTestCase {
         s.submit(store:store)
         XCTAssertEqual(store.totals().attempts,2)
         XCTAssertEqual(store.dayProgress().completed,1)
+    }
+
+    func testPartialKeysKeepOnlyKeyedQuestions() throws {
+        let store = StudyStore(databasePath:":memory:")
+        let s = ExamSession(unit:try unit(),summary:nil,keys:["1":"A","4":"1.5"])
+        s.answers = keys
+        s.savePartial(store:store)
+        XCTAssertEqual(store.totals().attempts,0, "还没交卷时不保存")
+        s.submit(store:store)
+        XCTAssertEqual(store.totals().attempts,0, "交卷后先等答案补齐")
+        s.savePartial(store:store)
+        XCTAssertTrue(s.partialSaved)
+        XCTAssertEqual(s.keyedCount,2)
+        XCTAssertEqual(store.totals().attempts,1)
+        XCTAssertEqual(store.totals().questions,2)
+        XCTAssertEqual(store.totals().correct,2)
+        s.regrade(keys:keys,store:store)
+        XCTAssertFalse(s.partialSaved)
+        XCTAssertEqual(store.totals().attempts,1, "答案补齐后覆盖同一次作答")
+        XCTAssertEqual(store.totals().questions,5)
+        XCTAssertEqual(store.totals().correct,5)
+        let none = ExamSession(unit:try unit(),summary:nil,keys:[:])
+        none.answers = keys
+        none.submit(store:store)
+        none.savePartial(store:store)
+        XCTAssertFalse(none.partialSaved)
+        XCTAssertEqual(store.totals().attempts,1, "一题答案都没有时不记录")
+    }
+
+    func testPostponedCardLeavesTodayQueue() throws {
+        let store = StudyStore(databasePath:":memory:")
+        store.saveAttempt(id:"a",unitId:"u",channel:"reading",title:"",started:Date(),finished:Date(),
+                          outcomes:[.init(qNumber:"1",user:"B",right:"A",isCorrect:false,typeKey:"single",typeName:"单选")])
+        let db = try XCTUnwrap(store.db)
+        try db.execute("UPDATE cards SET due=?",[Date().addingTimeInterval(-60)])
+        let card = try XCTUnwrap(store.dueCards().first)
+        store.postpone(card.key)
+        XCTAssertTrue(store.dueCards().isEmpty)
+        XCTAssertEqual(store.dueCards(now:Scheduler.startOfTomorrow).map(\.key),[card.key])
+        let after = try XCTUnwrap(store.allCards().first)
+        XCTAssertEqual(after.reps,card.reps)
+        XCTAssertEqual(after.lapses,card.lapses)
+        XCTAssertEqual(store.reviewsToday(),0, "跳过不算一次复习")
+        store.setMastered(card.key,true)
+        store.postpone(card.key)
+        XCTAssertTrue(store.dueCards(now:Scheduler.startOfTomorrow).isEmpty, "已掌握的卡片不被改回待复习")
     }
 
     func testDailyGoalsAndMidnight() throws {

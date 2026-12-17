@@ -8,7 +8,7 @@ struct TodayView: View {
     @AppStorage("dailyReading") private var dailyReading = 2
     @AppStorage("targetBand") private var targetBand = 7.0
     @AppStorage("dailyWriting") private var dailyWriting = true
-    @AppStorage("dailySpeaking") private var dailySpeaking = false
+    @AppStorage("dailySpeaking") private var dailySpeaking = true
     @AppStorage("todayOverride") private var adjustment = Data()
     @AppStorage("examStyle") private var examStyle = "cd"
 
@@ -33,14 +33,20 @@ struct TodayView: View {
     private var hasBank: Bool { catalog != nil }
     @State private var loading = true
 
-    private enum Panel: String, Identifiable {
-        case edit, wrong, vocab, warmup
-        var id: String { rawValue }
+    private enum PanelKind { case edit, wrong, vocab, warmup }
+    /// 弹窗要用的数据跟着弹窗一起传，避免弹窗读到上一次（或空）的队列
+    private enum Panel: Identifiable {
+        case edit(Date), wrong([ReviewCard]), vocab([VocabItem]), warmup(Date)
+        var id: String {
+            switch self {
+            case .edit: "edit"
+            case .wrong: "wrong"
+            case .vocab: "vocab"
+            case .warmup: "warmup"
+            }
+        }
     }
     @State private var panel: Panel?
-    @State private var wrongQueue: [ReviewCard] = []
-    @State private var vocabQueue: [VocabItem] = []
-    @State private var panelDate = Date()
 
     private var defaults: DailyGoals {
         DailyGoals(listening: dailyListening, reading: dailyReading, writing: dailyWriting, speaking: dailySpeaking)
@@ -80,7 +86,11 @@ struct TodayView: View {
         .scrollEdgeEffectStyle(.soft, for: .top)
         .pageChrome("今日", tint: .indigo)
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in refresh() }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            // 切回 app 时只在跨天后重载；学习记录变化由各窗口自己 refresh
+            let date = Date()
+            if Calendar.current.isDate(date, inSameDayAs: now) { now = date } else { refresh() }
+        }
         .task(id: loadKey) { await load() }
         .sheet(item: $speakingActive, onDismiss: refresh) { launch in
             SpeakingSessionSheet(launch: launch).environment(app)
@@ -90,18 +100,18 @@ struct TodayView: View {
         }
         .sheet(item: $panel, onDismiss: refresh) { selected in
             switch selected {
-            case .edit:
+            case .edit(let date):
                 TodayEditor(goals: goals, defaults: defaults) { value in
-                    adjustment = value.map { DayOverride(date: panelDate, goals: $0).encoded } ?? Data()
+                    adjustment = value.map { DayOverride(date: date, goals: $0).encoded } ?? Data()
                 }
-            case .wrong:
-                ReviewSessionView(queue: wrongQueue) { panel = nil }
+            case .wrong(let queue):
+                ReviewSessionView(queue: queue) { panel = nil }
                     .environment(app).frame(minWidth: 920, minHeight: 630)
-            case .vocab:
-                VocabReview(mode: .recall, queue: vocabQueue) { panel = nil }
+            case .vocab(let queue):
+                VocabReview(mode: .recall, queue: queue) { panel = nil }
                     .environment(app).frame(width: 800, height: 580)
-            case .warmup:
-                DailyWarmupView(date: panelDate) { panel = nil }.environment(app)
+            case .warmup(let date):
+                DailyWarmupView(date: date) { panel = nil }.environment(app)
             }
         }
     }
@@ -111,18 +121,18 @@ struct TodayView: View {
         app.refresh()
     }
 
-    private func show(_ sheet: Panel) {
-        panelDate = Date()
-        switch sheet {
+    private func show(_ kind: PanelKind) {
+        let date = Date()
+        switch kind {
+        case .edit: panel = .edit(date)
+        case .warmup: panel = .warmup(date)
         case .wrong:
-            wrongQueue = Array(app.study.dueCards().prefix(5))
-            guard !wrongQueue.isEmpty else { app.selection = .wrongBook; return }
+            let queue = Array(app.study.dueCards().prefix(5))
+            if queue.isEmpty { app.selection = .wrongBook } else { panel = .wrong(queue) }
         case .vocab:
-            vocabQueue = VocabItem.reviewQueue(app.study.vocabItems(), limit: 10)
-            guard !vocabQueue.isEmpty else { app.selection = .vocab; return }
-        case .warmup, .edit: break
+            let queue = VocabItem.reviewQueue(app.study.vocabItems(), limit: 10)
+            if queue.isEmpty { app.selection = .vocab } else { panel = .vocab(queue) }
         }
-        panel = sheet
     }
 
     // MARK: 头部
@@ -614,8 +624,9 @@ struct TodayView: View {
         speakingPick = SpeakingLaunch.make(todaySpeakingMode, study: app.study,
                                             seed: SpeakingPlanner.todaySeed &+ UInt64(activity.speakingCount))
         weak = DailyPlan.priorities((try? CoachSnapshot.read(store: app.study, days: 30, now: date).skills) ?? [])
-        loading = true
         if catalog?.revision != app.bankRevision {
+            // 只在题库变了、需要重建目录时显示“正在选题”，平时刷新保留原来的推荐直到新结果出来
+            loading = true
             let fresh = await DailyBank.catalog(revision: app.bankRevision)
             guard !Task.isCancelled else { return }
             catalog = fresh

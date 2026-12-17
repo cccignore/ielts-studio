@@ -99,6 +99,41 @@ final class TutorTests: XCTestCase {
         }
     }
 
+    func testAgyToolGuardDeniesEveryTool() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:dir) }
+        try TutorProvider.installToolGuard(in:dir)
+        try TutorProvider.installToolGuard(in:dir)
+        let url = dir.appendingPathComponent(".agents/hooks.json")
+        let config = try XCTUnwrap(JSONSerialization.jsonObject(with:Data(contentsOf:url)) as? [String:Any])
+        let pre = try XCTUnwrap((config["hooks"] as? [String:Any])?["PreToolUse"] as? [[String:Any]])
+        XCTAssertEqual(pre.first?["matcher"] as? String,".*")
+        let hook = try XCTUnwrap((pre.first?["hooks"] as? [[String:Any]])?.first)
+        let command = try XCTUnwrap(hook["command"] as? String)
+        // 按 agy 调钩子的方式跑一次：stdin 是工具调用，stdout 必须是 deny
+        let p = Process(), input = Pipe(), output = Pipe()
+        p.executableURL = URL(fileURLWithPath:"/bin/sh")
+        p.arguments = ["-c",command]
+        p.standardInput = input
+        p.standardOutput = output
+        try p.run()
+        try input.fileHandleForWriting.write(contentsOf:Data(#"{"tool_name":"search_web","tool_input":{"query":"x"}}"#.utf8))
+        try input.fileHandleForWriting.close()
+        p.waitUntilExit()
+        XCTAssertEqual(p.terminationStatus,0)
+        let reply = try XCTUnwrap(JSONSerialization.jsonObject(with:output.fileHandleForReading.readDataToEndOfFile()) as? [String:Any])
+        XCTAssertEqual(reply["decision"] as? String,"deny")
+    }
+
+    func testCompletedAnswerSurvivesNonZeroExit() {
+        let done = TutorProcess.Outcome(text:"讲解",result:"讲解",isError:false,stderr:"",stopped:false,exitCode:1,completed:true)
+        XCTAssertFalse(done.failed)
+        let cut = TutorProcess.Outcome(text:"讲到一半",result:nil,isError:false,stderr:"crash",stopped:false,exitCode:1)
+        XCTAssertTrue(cut.failed)
+        let stopped = TutorProcess.Outcome(text:"",result:nil,isError:false,stderr:"",stopped:true,exitCode:15)
+        XCTAssertFalse(stopped.failed)
+    }
+
     @MainActor
     func testLiveCLIIfRequested() async throws {
         guard let value = ProcessInfo.processInfo.environment["IELTS_LIVE_TEST"],

@@ -170,6 +170,8 @@ struct TestReviewView: View {
                 if !keys.isEmpty { withAnimation(.smooth) { p.regrade(keys: keys, store: app.study) } }
             }
             fetchFailed = !test.allKeysReady
+            // 仍缺答案的部分按有答案的题记录，模考总分等答案齐了再算
+            for p in test.parts where !p.hasKeys { p.savePartial(store: app.study) }
             test.saveMockIfComplete(store: app.study)
             app.refresh()
         }

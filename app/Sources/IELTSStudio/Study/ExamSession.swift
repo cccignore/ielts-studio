@@ -19,6 +19,8 @@ final class ExamSession {
     var finishedAt: Date?
     var outcomes: [String: QuestionOutcome] = [:]
     var showResult = false
+    /// 答案不全时已按有答案的题保存过
+    private(set) var partialSaved = false
 
     /// 复盘时要在原文里高亮的句子
     var highlight: ClosedRange<Int>?
@@ -81,14 +83,33 @@ final class ExamSession {
         let list = Grader.grade(unit: unit, answers: answers, keys: keys)
         outcomes = Dictionary(list.map { ($0.qNumber, $0) }, uniquingKeysWith: { a, _ in a })
         if hasKeys {
-            let label = retest == nil ? "" : (repeated ? "专项重练 · " : "新题复测 · ")
-            store.saveAttempt(id: attemptID, unitId: unit.id, channel: unit.channel,
-                              title: label + (summary?.title ?? unit.title), started: startedAt, finished: f,
-                              outcomes: list, retest: retest, repeated: repeated)
+            save(list, finished: f, store: store)
+            partialSaved = false
         }
     }
 
+    /// 有标准答案的题数
+    var keyedCount: Int { unit.questionNumbers.filter { !(keys[$0] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count }
+
+    /// 获取过答案仍不全，或者没等到答案就离开、重做时，只按有标准答案的题保存，其余题不计分。
+    /// 之后答案补齐再 regrade，会沿用同一个作答编号覆盖这条记录。
+    func savePartial(store: StudyStore) {
+        guard phase == .review, let f = finishedAt, !hasKeys else { return }
+        let graded = Grader.grade(unit: unit, answers: answers, keys: keys).filter(\.hasKey)
+        guard !graded.isEmpty else { return }
+        save(graded, finished: f, store: store)
+        partialSaved = true
+    }
+
+    private func save(_ outcomes: [QuestionOutcome], finished: Date, store: StudyStore) {
+        let label = retest == nil ? "" : (repeated ? "专项重练 · " : "新题复测 · ")
+        store.saveAttempt(id: attemptID, unitId: unit.id, channel: unit.channel,
+                          title: label + (summary?.title ?? unit.title), started: startedAt, finished: finished,
+                          outcomes: outcomes, retest: retest, repeated: repeated)
+    }
+
     func restart() {
+        partialSaved = false
         attemptID = UUID().uuidString
         repeated = true
         answers = [:]

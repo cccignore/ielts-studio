@@ -210,7 +210,12 @@ struct ReviewSessionView: View {
             } else {
                 VStack(spacing: 12) {
                     Text("本机缺少这道题或标准答案").font(.headline)
-                    Button("跳过，不计分") { skipped += 1; next() }.buttonStyle(.glass)
+                    Text("先推到明天，不影响这道题的复习间隔。").font(.callout).foregroundStyle(.secondary)
+                    Button("跳过，不计分") {
+                        if let card { app.study.postpone(card.key) }
+                        skipped += 1
+                        next()
+                    }.buttonStyle(.glass)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }

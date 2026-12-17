@@ -34,7 +34,10 @@ struct ExamView: View {
                 audio.load(remote: url, cacheKey: session.unit.parts.first?.id ?? session.unit.id)
             }
         }
-        .onDisappear { audio.stop() }
+        .onDisappear {
+            audio.stop()
+            keepPartial()
+        }
         .onChange(of: app.revision, initial: true) {
             marks = app.study.vocabMarks()
             session.collected = app.study.vocabKeys(unitId: session.unit.id)
@@ -213,7 +216,8 @@ struct ExamView: View {
             }
             .frame(width: 48, height: 48)
             VStack(alignment: .leading, spacing: 2) {
-                Text(session.hasKeys ? "答对 \(session.correctCount) / \(session.total) 题" : "答案尚未同步").font(.headline)
+                Text(session.hasKeys ? "答对 \(session.correctCount) / \(session.total) 题"
+                     : session.partialSaved ? "已按有答案的 \(session.keyedCount) 题记录" : "答案尚未同步").font(.headline)
                 Text("用时 \(session.elapsed.mmss) · 点击题目旁的「定位」查看出处").font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
@@ -360,7 +364,7 @@ struct ExamView: View {
     }
 
     private var resultMessage: String {
-        guard session.hasKeys else { return "答案还没同步" }
+        guard session.hasKeys else { return session.partialSaved ? "部分题目没有标准答案" : "答案还没同步" }
         switch session.accuracy {
         case 0.9...: return "非常稳！"
         case 0.75..<0.9: return "不错，看看错在哪"
@@ -377,7 +381,15 @@ struct ExamView: View {
         app.refresh()
     }
 
+    /// 答案不全时，离开或重做前先把有答案的题记下来，免得作答丢失
+    private func keepPartial() {
+        guard session.phase == .review, !session.hasKeys, !session.partialSaved else { return }
+        session.savePartial(store: app.study)
+        if session.partialSaved { app.refresh() }
+    }
+
     private func retry() {
+        keepPartial()
         if let onRetry { audio.stop(); onRetry(); return }
         audio.pause()
         withAnimation(.smooth) { session.restart() }
@@ -409,8 +421,10 @@ struct ExamView: View {
             let keys = app.bank.answerKeys(session.unit.id)
             if !keys.isEmpty {
                 withAnimation(.smooth) { session.regrade(keys: keys, store: app.study) }
-                app.refresh()
             }
+            // 重新获取后仍然不全：服务器上就缺这几题的答案，按有答案的题记录
+            if !session.hasKeys { session.savePartial(store: app.study) }
+            app.refresh()
         }
     }
 }

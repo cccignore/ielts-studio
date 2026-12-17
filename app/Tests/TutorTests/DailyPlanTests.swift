@@ -55,7 +55,9 @@ final class DailyPlanTests: XCTestCase {
         let goals = DailyGoals(listening: 1, reading: 1, writing: false, speaking: true)
         XCTAssertEqual(goals.total, 3)
         XCTAssertEqual(goals.completed(day: day, activity: activity), 2)
-        XCTAssertEqual(DailyGoals().completed(day: day, activity: activity), 3)
-        XCTAssertEqual(DailyGoals(listening: 0, reading: 0, writing: false).completed(day: day, activity: activity), 0)
+        // 默认每天听 2、读 2、写 1、口语 1
+        XCTAssertEqual(DailyGoals().total, 6)
+        XCTAssertEqual(DailyGoals().completed(day: day, activity: activity), 4)
+        XCTAssertEqual(DailyGoals(listening: 0, reading: 0, writing: false, speaking: false).completed(day: day, activity: activity), 0)
     }
 }

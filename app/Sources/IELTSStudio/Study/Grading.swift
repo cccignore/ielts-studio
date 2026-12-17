@@ -22,9 +22,20 @@ enum Grader {
         return t.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
     }
 
-    /// Treat "check-in" and "check in" alike, but preserve signs, decimals and apostrophes.
-    private static func comparable(_ s: String) -> String {
-        normalize(s).replacingOccurrences(of: #"(?<=\p{L})-(?=\p{L})"#, with: " ", options: .regularExpression)
+    /// 字母之间的句点去掉（U.K. → uk，a.m. → am），数字和 am/pm 之间的空格去掉（9 am → 9am）。
+    /// 数字里的小数点、正负号、撇号和单词之间的空格都保留。
+    private static func base(_ s: String) -> String {
+        normalize(s)
+            .replacingOccurrences(of: #"(?<=\p{L})\.(?=\p{L})"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"(?<=\d) (?=[ap]m\b)"#, with: "", options: .regularExpression)
+    }
+
+    /// 字母之间的连字符可以写成空格，也可以省略：check-in / check in / checkin，e-mail / email
+    private static func forms(_ s: String) -> Set<String> {
+        let b = base(s)
+        let hyphen = #"(?<=\p{L})-(?=\p{L})"#
+        return [b.replacingOccurrences(of: hyphen, with: " ", options: .regularExpression),
+                b.replacingOccurrences(of: hyphen, with: "", options: .regularExpression)]
     }
 
     static func completeKeys(_ keys: [String: String], for numbers: [String]) -> Bool {
@@ -47,12 +58,9 @@ enum Grader {
     }
 
     static func textMatches(user: String, key: String) -> Bool {
-        let u = comparable(user)
-        guard !u.isEmpty else { return false }
-        for v in variants(key) {
-            if comparable(v) == u { return true }
-        }
-        return false
+        guard !base(user).isEmpty else { return false }
+        let u = forms(user)
+        return variants(key).contains { !forms($0).isDisjoint(with: u) }
     }
 
     /// 选项题：答案可能是字母，也可能是选项文字（TRUE/FALSE/NOT GIVEN）

@@ -125,9 +125,11 @@ final class TutorProcess {
         var stderr: String
         var stopped: Bool
         var exitCode: Int32
+        /// 收到了 CLI 的最终结果事件（之后退出码不为 0 也不丢弃回答）
+        var completed = false
         /// 失败时给用户看的原始信息
         var failureText: String { result ?? stderr.trimmingCharacters(in: .whitespacesAndNewlines) }
-        var failed: Bool { !stopped && (isError || text.isEmpty || exitCode != 0) }
+        var failed: Bool { !stopped && (isError || text.isEmpty || (exitCode != 0 && !completed)) }
     }
 
     private final class ErrorBuffer { var data = Data() }
@@ -167,11 +169,13 @@ final class TutorProcess {
         var gotDelta = false
         var result: String?
         var isError = false
+        var completed = false
 
         func handle(_ line: Data) {
             guard let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { return }
             if provider == .agy {
                 guard obj["event"] as? String == "result", let payload = obj["result"] as? [String: Any] else { return }
+                completed = true
                 isError = payload["status"] as? String != "SUCCESS"
                 if isError { result = payload["error"] as? String }
                 else { text = payload["response"] as? String ?? "" }
@@ -194,6 +198,7 @@ final class TutorProcess {
                 text = t
                 DispatchQueue.main.async { onText(t) }
             case "result":
+                completed = true
                 isError = obj["is_error"] as? Bool ?? false
                 result = obj["result"] as? String
             default:
@@ -230,9 +235,11 @@ final class TutorProcess {
                 group.wait()
                 let out = Outcome(text: text.isEmpty && !isError ? (result ?? "") : text, result: result,
                                   isError: isError, stderr: String(decoding: errors.data, as: UTF8.self),
-                                  stopped: p.terminationReason == .uncaughtSignal, exitCode: p.terminationStatus)
+                                  stopped: p.terminationReason == .uncaughtSignal, exitCode: p.terminationStatus,
+                                  completed: completed)
                 DispatchQueue.main.async {
-                    self?.process = nil
+                    // 停止后马上又开了新的一轮时，旧进程结束不能把新进程的引用清掉
+                    if self?.process === p { self?.process = nil }
                     var final = out
                     if self?.cancelled == true { final.stopped = true }
                     onFinish(final)

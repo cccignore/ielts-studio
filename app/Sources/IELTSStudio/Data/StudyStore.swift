@@ -445,6 +445,12 @@ final class StudyStore {
                         [c.key, Date().timeIntervalSince1970, correct ? 1 : 0, answer])
     }
 
+    /// 暂时做不了的错题（本机缺题目或答案）推到明天，不记复习结果，也不改间隔
+    func postpone(_ key: String) {
+        _ = try? db?.execute("UPDATE cards SET due=? WHERE key=? AND mastered=0",
+                             [Scheduler.startOfTomorrow.timeIntervalSince1970, key])
+    }
+
     func setMastered(_ key: String, _ mastered: Bool) {
         _ = try? db?.execute("UPDATE cards SET mastered=?, due=? WHERE key=?",
                          [mastered ? 1 : 0, Date().timeIntervalSince1970, key])

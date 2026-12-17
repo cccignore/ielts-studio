@@ -246,7 +246,19 @@ struct WordSession: View {
             if card.intensive == true { coaching(card, item) }
             else if card.example == nil && !item.phrase.isEmpty { Text(item.phrase).italic().foregroundStyle(.secondary) }
         } else {
-            SpellingDifference(input: typed, expected: expected)
+            if card.task == .dictation, let r = slip(expected) {
+                HStack(spacing: 16) {
+                    Text(SpellDiff.typed(r))
+                    Image(systemName: "arrow.right").foregroundStyle(.secondary)
+                    Text(SpellDiff.reveal(r))
+                }.font(.system(size: 23, weight: .medium, design: .monospaced)).lineLimit(1).minimumScaleFactor(0.6)
+                if let e = r.error {
+                    Label(e.hint + (r.detail.map { "（\($0)）" } ?? ""), systemImage: e.symbol)
+                        .font(.headline).foregroundStyle(.orange)
+                }
+            } else {
+                SpellingDifference(input: typed, expected: expected)
+            }
             coaching(card, item)
             if card.task == .dictation {
                 TextField("对照正确拼法再打一遍", text: $correction)
@@ -267,6 +279,10 @@ struct WordSession: View {
                             .keyboardShortcut(KeyEquivalent(Character("\(grade.rawValue + 1)")), modifiers: [])
                             .buttonStyle(.glass).controlSize(.large)
                     }
+                    Button("4  已认识，跳过") { skipKnown() }
+                        .keyboardShortcut("4", modifiers: [])
+                        .buttonStyle(.glass).controlSize(.large)
+                        .help("早就会拼会用的词：跳过听写和填空，几天后抽查一次")
                 }
             } else {
                 Button("显示释义") { revealed = true }.keyboardShortcut(.space, modifiers: [])
@@ -306,6 +322,7 @@ struct WordSession: View {
             Text("本轮完成 · \(WordRound.clock(done.elapsed))").font(.title.bold()).monospacedDigit()
             HStack(spacing: 16) {
                 Pill(text: "新学 \(done.newWords.count) 词", color: .orange)
+                if let known = done.known, !known.isEmpty { Pill(text: "已认识 \(known.count) 词", color: .green) }
                 Pill(text: "复习 \(done.oldWords.count) 词", color: .indigo)
                 if done.spelling.total > 0 { Pill(text: "拼写 \(done.spelling.rate)", color: .correct) }
                 if done.context.total > 0 { Pill(text: "语境 \(done.context.rate)", color: .correct) }
@@ -368,7 +385,9 @@ struct WordSession: View {
             seconds = ready.current?.spent ?? 0
             started = card == nil ? nil : Date()
             if let card {
-                if !card.stage.isSentence && autoSpeak && card.task != .paraphrase { Speaker.shared.say(card.word) }
+                if !card.stage.isSentence && autoSpeak && card.task != .paraphrase {
+                    Speaker.shared.say(card.word, rate: Float(Speaker.practiceRate))
+                }
             }
         } catch { issue = error.localizedDescription }
     }
@@ -384,6 +403,23 @@ struct WordSession: View {
         submit(card.accepts(typed, item: item) ? (card.hint ? .hard : .good) : .again)
     }
 
+    /// 拼错但看得出是想拼这个词时，给出错误类型；空着或完全写成别的词时返回 nil
+    private func slip(_ expected: String) -> SpellResult? {
+        let r = SpellCheck.analyze(typed: typed, key: expected)
+        guard !r.isCorrect, let e = r.error, e != .blank, e != .unrelated else { return nil }
+        return r
+    }
+
+    private func skipKnown() {
+        guard let round, let card, card.stage == .look, round.current?.word == card.word else { return }
+        pauseClock()
+        do {
+            self.round = try app.study.recordKnown(round, seconds: seconds, memory: memory)
+            seconds = 0
+            prepare()
+        } catch { issue = error.localizedDescription }
+    }
+
     private func submit(_ grade: VocabGrade?) {
         guard let round, let card, checked == nil, round.current?.word == card.word else { return }
         pauseClock()
@@ -391,6 +427,13 @@ struct WordSession: View {
             self.round = try app.study.recordRound(round, grade: grade, seconds: seconds, memory: memory, input: typed)
             seconds = 0
             if card.stage == .look || grade == nil { prepare(); return }
+            // 拼错的类型记进拼写统计，拼写页的规律专项和教练页都能看到
+            if grade == .again, !card.task.choice {
+                let expected = (card.example ?? card.transformation)?.answer ?? card.word
+                if let e = SpellCheck.slip(user: typed, key: expected) {
+                    app.study.recordSpellError(key: "daily:\(card.word)", word: expected, typed: typed, error: e, origin: "daily")
+                }
+            }
             focus = nil
             checked = grade != .again
             if let example = card.example, autoSpeak { Speaker.shared.say(example.sentence) }

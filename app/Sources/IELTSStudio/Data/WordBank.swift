@@ -11,7 +11,10 @@ struct StudyWord: Identifiable, Hashable {
 
     func accepts(_ input: String) -> Bool {
         let answer = input.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return !answer.isEmpty && (answer == word || answer == alternate)
+        guard !answer.isEmpty else { return false }
+        if answer == word || answer == alternate { return true }
+        // 英式和美式拼法都算对（-our/-or、-ise/-ize、-re/-er 等），和做题判分一致
+        return SpellVariants.canonical(answer) == SpellVariants.canonical(word)
     }
 }
 

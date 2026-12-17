@@ -55,7 +55,7 @@ extension StudyStore {
         }
         var targets = [StudyWord]()
         var blocked = Set<String>()
-        let backup = WordBank.shared.entries.prefix(24).map(\.word).filter { !seen.contains($0) }
+        let backup = (wordPool ?? WordBank.shared.entries.map(\.word)).prefix(24).filter { !seen.contains($0) }
         for key in ordered + (local?.words ?? []).filter({ !seen.contains($0) }) + backup {
             guard !blocked.contains(key), let item = WordBank.shared.byWord[key], !item.recognitionOnly else { continue }
             targets.append(item)

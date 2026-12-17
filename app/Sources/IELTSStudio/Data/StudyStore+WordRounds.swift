@@ -68,7 +68,10 @@ extension StudyStore {
             if skill == .spelling { spelling.record(grade) }
             if (stage == .review || stage == .dueContext) && seconds >= 1 { pace.reviewSeconds.append(seconds) }
         }
-        let firsts = try db.query("SELECT word,seconds FROM word_reviews WHERE fresh=1 AND at>=? AND at<=?", [today, now])
+        let firsts = try db.query("SELECT word,seconds FROM word_reviews WHERE fresh=1 AND mode<>? AND at>=? AND at<=?",
+                                  [WordRound.knownMode, today, now])
+        let known = Set(try db.query("SELECT word FROM word_reviews WHERE mode=? AND at>=? AND at<=?",
+                                     [WordRound.knownMode, today, now]).compactMap { $0.string("word") })
         for row in firsts {
             guard let word = row.string("word") else { continue }
             if fresh.contains(word), let seconds = row.double("seconds"), seconds > 1 { pace.newSeconds.append(seconds) }
@@ -76,6 +79,7 @@ extension StudyStore {
         }
         reviewed.formUnion(Set(day.studied).subtracting(fresh))
         reviewed.subtract(fresh)
+        reviewed.subtract(known)
         let outstanding = try db.query("""
             SELECT s.word, EXISTS(SELECT 1 FROM word_sentences e WHERE e.word=s.word AND e.used IS NULL) ready
             FROM word_steps s
@@ -135,8 +139,9 @@ extension StudyStore {
         }
         let studied = Set(day.studied).union(rows.compactMap { $0.string("word") }).union(due)
         let missedInUse = try recentUseMisses(on: now)
-        let unseen = WordFocus.newWords(bank: .shared, learned: Set(day.memory.keys), today: studied, limit: 12,
-                                        preferred: missedInUse)
+        // 拼写练习里已经拼对过的词，背词不再当新词教
+        let unseen = WordFocus.newWords(bank: .shared, learned: Set(day.memory.keys).union(spelledWords()),
+                                        today: studied, limit: 12, preferred: missedInUse, pool: wordPool)
         let daysLeft = exam.flatMap { cal.dateComponents([.day], from: today, to: cal.startOfDay(for: $0)).day }
         let round: WordRound
         let resuming = last?.current != nil
@@ -161,7 +166,8 @@ extension StudyStore {
         return RoundDashboard(day: day, mastery: mastery, weak: weak,
                               focusCount: last?.queue.isEmpty == false ? 0 : focusWords.count,
                               round: round, resuming: resuming, count: count, activeTime: total, appliedWords: appliedWords.count,
-                              fresh: fresh.count, reviewed: reviewed.count, spelling: spelling, context: context,
+                              fresh: fresh.count, reviewed: reviewed.count, known: known.count,
+                              spelling: spelling, context: context,
                               legacyComplete: legacy != nil && day.complete, pending: pending,
                               upcoming: Array(unseen.filter { !selected.contains($0) }.prefix(4)), refreshAt: refreshAt)
     }
@@ -231,6 +237,31 @@ extension StudyStore {
         if card == state.current { return state }
         round.queue[0] = card
         return try saveRound(round)
+    }
+
+    func recordKnown(_ state: WordRound, seconds: Double, memory: [String: WordMemory],
+                     at now: Date = Date()) throws -> WordRound {
+        guard let card = state.current, card.stage == .look, seconds.isFinite else {
+            throw SQLiteDB.DBError.step("当前题目已变化")
+        }
+        let time = max(0, seconds)
+        var round = state
+        guard let schedule = round.skipKnown(seconds: time, at: now) else { throw SQLiteDB.DBError.step("当前题目已变化") }
+        let old = memory[card.word]
+        let next = WordMemory.next(old, grade: schedule.grade, at: now)
+        let changes: [SQLiteDB.Change] = [
+            ("INSERT INTO word_steps(round_id,step,word,phase,at,seconds,grade) VALUES(?,?,?,?,?,?,?)",
+             [round.id, round.answered, card.word, WordRound.knownMode, now, time, schedule.grade.rawValue]),
+            wordGradeChange(card.word, previous: old, grade: schedule.grade, mode: schedule.mode,
+                            seconds: time, at: now, next: next),
+        ]
+        return try saveRound(round, changes: changes)
+    }
+
+    /// 拼写练习里至少拼对过一次的词
+    func spelledWords() -> Set<String> {
+        let rows = (try? db?.query("SELECT DISTINCT word FROM spell_cards WHERE reps>=1")) ?? []
+        return Set(rows.compactMap { $0.string("word").map(SpellCore.normalized) })
     }
 
     func recordRound(_ state: WordRound, grade: VocabGrade?, seconds: Double,

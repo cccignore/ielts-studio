@@ -267,6 +267,19 @@ final class BankStore {
         }
     }
 
+    /// 每篇听力原文和阅读文章的正文，背词按它统计真题词频
+    func articleTexts() -> [(unit: String, text: String)] {
+        rows("""
+            SELECT u.unit_id AS unit, group_concat(json_extract(p.value,'$.article'), ' ') AS text
+            FROM units u JOIN unit_content c ON c.unit_id=u.unit_id, json_each(c.json,'$.parts') p
+            WHERE u.removed=0 AND u.channel IN ('listening','reading') AND json_valid(c.json)
+            GROUP BY u.unit_id
+            """).compactMap { r in
+            guard let u = r.string("unit"), let t = r.string("text"), !t.isEmpty else { return nil }
+            return (u, t)
+        }
+    }
+
     func hotRows(channel: String) -> [HotRow] {
         guard let raw = rows("SELECT raw FROM hot_lists WHERE channel=? LIMIT 1", [channel]).first?.string("raw"),
               let d = raw.data(using: .utf8),

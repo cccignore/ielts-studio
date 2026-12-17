@@ -171,6 +171,19 @@ extension AppModel {
 
     var spellCore: [SpellCore.Word] { SpellCore.words(bank, revision: bankRevision) }
 
+    /// 今天还能引入几个高频答案词（背词里学过的不算）
+    var spellNewLeft: Int {
+        guard spellCoreOn else { return 0 }
+        let left = SpellPlan.newPerDay - study.coreIntroduced(since: Calendar.current.startOfDay(for: Date()))
+        guard left > 0 else { return 0 }
+        let carded = study.spellCardsByWord(), daily = study.dailyWords()
+        let unseen = spellCore.filter {
+            let w = SpellCore.normalized($0.word)
+            return carded[w] == nil && !daily.contains(w)
+        }.count
+        return min(left, unseen)
+    }
+
     func todaySpelling() -> [SpellItem] {
         seedSpelling()
         let due = study.spellCards(dueOnly: true)

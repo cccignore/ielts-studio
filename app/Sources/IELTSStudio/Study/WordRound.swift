@@ -59,6 +59,8 @@ struct RoundScore: Codable {
 
 struct WordRound: Codable, Identifiable {
     static let duration: Double = 360
+    /// 新词看词时选「已认识」：记一次「容易」，不再做听写和填空
+    static let knownMode = "known"
     var id = UUID().uuidString
     var version = 0
     var queue: [RoundCard]
@@ -72,6 +74,7 @@ struct WordRound: Codable, Identifiable {
     var otherResults: [String: RoundScore]?
     var errors = [String: String]()
     var deferred = Set<String>()
+    var known: Set<String>?
     // Only unfinished new words need their previous pass results in a subsequent round.
     struct Partial: Codable {
         var seconds = 0.0
@@ -151,12 +154,29 @@ struct WordRound: Codable, Identifiable {
             }
         case .retry, .retryContext: break
         }
-        // Finish the visible card even if it runs over. Never open a new word in the final minute.
+        closeIfDone(now)
+        return outcome
+    }
+
+    /// 看词阶段选「已认识」：去掉这个词后面两遍，按「容易」排到几天后抽查
+    mutating func skipKnown(seconds: Double, at now: Date) -> Schedule? {
+        guard let card = queue.first, card.stage == .look else { return nil }
+        queue.removeFirst()
+        answered += 1
+        elapsed += seconds
+        queue.removeAll { $0.word == card.word && $0.stage.isNew }
+        partial[card.word] = nil
+        known = (known ?? []).union([card.word])
+        closeIfDone(now)
+        return Schedule(grade: .easy, mode: Self.knownMode, seconds: seconds)
+    }
+
+    // Finish the visible card even if it runs over. Never open a new word in the final minute.
+    private mutating func closeIfDone(_ now: Date) {
         if queue.isEmpty || elapsed >= Self.duration || (elapsed >= Self.duration - 60 && queue.first?.stage == .look) {
             finished = now
             queue.removeAll { $0.stage.retrying }
         }
-        return outcome
     }
 }
 
@@ -172,6 +192,7 @@ struct RoundDashboard {
     let appliedWords: Int
     let fresh: Int
     let reviewed: Int
+    var known = 0
     let spelling: RoundScore
     let context: RoundScore
     let legacyComplete: Bool

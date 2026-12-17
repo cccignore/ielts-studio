@@ -81,13 +81,20 @@ extension StudyStore {
         db?.scalar("SELECT COUNT(*) FROM spell_cards WHERE source='core' AND reps>=3") ?? 0
     }
 
-    /// 把还没有卡片的高频词加进来，立即到期
+    /// 每日背词里学过的词：背词自己会安排复习，拼写不再当新词引入
+    func dailyWords() -> Set<String> {
+        let rows = (try? db?.query("SELECT DISTINCT word FROM word_reviews")) ?? []
+        return Set(rows.compactMap { $0.string("word") })
+    }
+
+    /// 把还没有卡片的高频词加进来，立即到期。背词里学过的同一个词跳过，复数等变形照常加。
     @discardableResult
     func introduceCore(_ words: [SpellCore.Word], limit: Int) -> [SpellCard] {
         guard limit > 0 else { return [] }
         let existing = spellCardsByWord()
+        let daily = dailyWords()
         var out: [SpellCard] = []
-        for w in words where existing[SpellCore.normalized(w.word)] == nil {
+        for w in words where existing[SpellCore.normalized(w.word)] == nil && !daily.contains(SpellCore.normalized(w.word)) {
             let key = "core#" + SpellCore.normalized(w.word)
             upsertSpellCard(key: key, unitId: "", qNumber: "", word: w.word, source: "core")
             if let c = spellCard(key) { out.append(c) }

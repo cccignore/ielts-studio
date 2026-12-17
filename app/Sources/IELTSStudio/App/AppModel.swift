@@ -61,6 +61,7 @@ final class AppModel {
     var spellDue = 0
     /// 交卷次数变了才重新收集答案词
     @ObservationIgnored private var seededAttempts = -1
+    @ObservationIgnored private var scopeTask: Task<Void, Never>?
 
     init() {
         Paths.ensure()
@@ -70,6 +71,7 @@ final class AppModel {
             selection = item
         }
         refresh()
+        updateWordScope()
         account.refresh()
         // 同步引擎随 App 打包：装到数据文件夹，并按设置装好每天的定时任务
         DispatchQueue.global(qos: .utility).async { SyncInstaller.ensure() }
@@ -83,9 +85,29 @@ final class AppModel {
         sync.onFinish = { [weak self] in
             self?.bank.reopen()
             self?.bankRevision += 1
+            self?.updateWordScope()
         }
         sync.startPolling(bank: bank) { [weak self] changed in
-            if changed { self?.bankRevision += 1 }
+            if changed {
+                self?.bankRevision += 1
+                self?.updateWordScope()
+            }
+        }
+    }
+
+    /// 每日背词的新词顺序：先用已有的统计（或核心词）顶上，题库词频算好后再换
+    func updateWordScope() {
+        let scope = WordScope.current
+        let revision = bankRevision
+        let known = WordScope.cached(revision: revision)
+        study.wordPool = WordScope.pool(scope, freq: known, bank: .shared, first: WordScope.curated)
+        scopeTask?.cancel()
+        guard scope != .all, known == nil else { return }
+        scopeTask = Task { @MainActor [weak self] in
+            guard let freq = await WordScope.frequencies(revision: revision), !Task.isCancelled,
+                  let self, self.bankRevision == revision else { return }
+            self.study.wordPool = WordScope.pool(WordScope.current, freq: freq, bank: .shared, first: WordScope.curated)
+            self.revision += 1
         }
     }
 

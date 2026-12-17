@@ -52,7 +52,7 @@ extension StudyStore {
             return (key, state.days(to: date) == 0 ? 0 : probability, state.due)
         }.sorted { ($0.1, $0.2, $0.0) < ($1.1, $1.2, $1.0) }
         let due = ranked.map { $0.0 }
-        let fresh = bank.entries.lazy.map(\.word).filter { memory[$0] == nil }
+        let fresh = (wordPool ?? bank.entries.map(\.word)).lazy.filter { memory[$0] == nil && bank.byWord[$0] != nil }
         let recent = try db.query("""
             SELECT word,at,grade,mode,seconds,fresh FROM word_reviews WHERE at>=? AND at<=? ORDER BY at,id
             """, [week,date])
@@ -66,6 +66,8 @@ extension StudyStore {
             if day == today && row.string("mode") == "spell" { spelled.insert(key) }
             guard byDay[day,default: []].insert(key).inserted else { continue }
             if day == today { studied.append(key); continue }
+            // 「已认识」跳过的词不算学新词的用时
+            if row.string("mode") == WordRound.knownMode { continue }
             let seconds = row.double("seconds") ?? 0
             if row.int("fresh") == 1 {
                 if seconds >= 1 { pace.newSeconds.append(seconds) }

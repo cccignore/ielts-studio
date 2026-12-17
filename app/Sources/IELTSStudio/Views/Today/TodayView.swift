@@ -180,6 +180,7 @@ struct TodayView: View {
         case .warmup: show(.warmup)
         case .mistakes: show(.wrong)
         case .notebook: show(.vocab)
+        case .spelling: show(.spelling)
         }
     }
 
@@ -787,7 +788,8 @@ struct TodayView: View {
                             dueWords: wordDay?.day.due.count ?? 0, wordsAvailable: wordDay?.available == true,
                             resumeWords: wordDay?.resuming == true, resumeApplied: use?.current != nil,
                             appliedAvailable: use?.local != nil, wrong: reviewableCards().count,
-                            notebook: app.vocabDue, profile: (try? app.study.briefProfile(on: date)) ?? .init())
+                            notebook: app.vocabDue, spelling: app.spellDue, spellingNew: app.spellNewLeft > 0,
+                            profile: (try? app.study.briefProfile(on: date)) ?? .init())
     }
 
     private func load() async {

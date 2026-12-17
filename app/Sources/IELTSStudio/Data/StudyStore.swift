@@ -112,6 +112,8 @@ enum WrongCause: String, CaseIterable, Identifiable {
 /// 学习记录（与题库分开存放，题库重建不影响学习数据）
 final class StudyStore {
     let db: SQLiteDB?
+    /// 每日背词按这个顺序挑新词（按范围排好，见 WordScope）；nil 时用整个内置词库
+    var wordPool: [String]?
 
     init(databasePath: String? = nil) {
         if databasePath == nil { Paths.ensure() }

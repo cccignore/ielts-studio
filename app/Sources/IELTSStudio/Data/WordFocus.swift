@@ -72,7 +72,7 @@ enum WordFocus {
     }()
 
     static func newWords(bank: WordBank, learned: Set<String>, today: Set<String>, limit: Int,
-                         preferred: [String] = []) -> [String] {
+                         preferred: [String] = [], pool: [String]? = nil) -> [String] {
         var blocked = Set<String>(), meanings = Set<String>(), output = [String]()
         func reserve(_ key: String) {
             blocked.insert(key)
@@ -90,7 +90,7 @@ enum WordFocus {
             if output.count >= limit { return output }
             if let entry = bank.byWord[key] { consider(entry) }
         }
-        for entry in bank.entries {
+        for entry in pool.map({ $0.compactMap { bank.byWord[$0] } }) ?? bank.entries {
             if output.count >= limit { break }
             consider(entry)
         }

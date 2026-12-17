@@ -26,6 +26,7 @@ extension StudyStore {
               UNION ALL SELECT '', 'mistakes',at FROM review_log
               UNION ALL SELECT '', 'notebook',at FROM vocab_log
               UNION ALL SELECT '', 'spell',at FROM spell_log
+              UNION ALL SELECT '', 'spell',at FROM letter_log
             )
             SELECT subject,kind,at FROM events WHERE at BETWEEN ? AND ?
             """, [start, date])
@@ -51,6 +52,7 @@ extension StudyStore {
             case "applied": result.today[.applied, default: 0] += 1
             case "mistakes": result.today[.mistakes, default: 0] += 1
             case "notebook": result.today[.notebook, default: 0] += 1
+            case "spell": result.today[.spelling, default: 0] += 1
             default: result.otherPractice = true
             }
         }

@@ -21,6 +21,7 @@ struct SpellingView: View {
     @State private var newLeft = 0
     @State private var core: [SpellCore.Word] = []
     @State private var coreLearned = 0
+    @State private var coreInDaily = 0
     @State private var scenes: [String: String] = [:]
     @State private var errors: [SpellErrorCount] = []
     @State private var lesson: SpellErrorCount?
@@ -143,7 +144,8 @@ struct SpellingView: View {
         GlassCard {
             VStack(alignment: .leading, spacing: 10) {
                 Label("高频答案词", systemImage: "chart.bar.fill").font(.headline)
-                Text("\(core.count) 个词在 2 篇以上听力题里做过答案，已熟练 \(coreLearned) 个。只读单词和中文释义，不显示题目。")
+                Text("\(core.count) 个词在 2 篇以上听力题里做过答案，已熟练 \(coreLearned) 个" +
+                     (coreInDaily > 0 ? "，另有 \(coreInDaily) 个在每日背词里练" : "") + "。只读单词和中文释义，不显示题目。")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Toggle("每天加 3 个新词", isOn: $coreOn).toggleStyle(.switch).onChange(of: coreOn) { _, _ in reload() }
                 Divider()
@@ -287,7 +289,9 @@ struct SpellingView: View {
         dueCount = study.spellDueCount()
         core = app.spellCore
         let carded = study.spellCardsByWord()
-        let unseen = core.filter { carded[SpellCore.normalized($0.word)] == nil }.count
+        let daily = study.dailyWords()
+        coreInDaily = core.filter { carded[SpellCore.normalized($0.word)] == nil && daily.contains(SpellCore.normalized($0.word)) }.count
+        let unseen = core.filter { carded[SpellCore.normalized($0.word)] == nil && !daily.contains(SpellCore.normalized($0.word)) }.count
         let introduced = study.coreIntroduced(since: Calendar.current.startOfDay(for: Date()))
         newLeft = coreOn ? max(0, min(SpellPlan.newPerDay - introduced, unseen)) : 0
         coreLearned = study.coreLearned()
@@ -611,6 +615,7 @@ struct SpellSessionView: View {
 
     static func gloss(_ word: String) -> String? {
         if let b = Lexicon.cachedLookup(word)?.brief, !b.isEmpty { return b }
+        if let m = WordBank.shared.byWord[word.lowercased()]?.meaning { return m }
         return Lexicon.phraseGloss(word)?.zh
     }
 

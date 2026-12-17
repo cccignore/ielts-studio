@@ -36,7 +36,7 @@ enum BriefSubject: String, CaseIterable, Codable, Identifiable {
 }
 
 enum BreakTask: Hashable {
-    case skill(BriefSubject), words, applied, warmup, mistakes, notebook
+    case skill(BriefSubject), words, applied, warmup, mistakes, notebook, spelling
 
     var subject: BriefSubject? {
         switch self {
@@ -53,6 +53,7 @@ enum BreakTask: Hashable {
         case .warmup: return "book.pages"
         case .mistakes: return "arrow.triangle.2.circlepath"
         case .notebook: return "bookmark"
+        case .spelling: return "character.cursor.ibeam"
         }
     }
     var title: String {
@@ -66,6 +67,7 @@ enum BreakTask: Hashable {
         case .warmup: return "阅读热身 · 3 道判断题"
         case .mistakes: return "复习到期错题"
         case .notebook: return "复习个人生词"
+        case .spelling: return "今日拼写 · 听写答案词"
         }
     }
 }
@@ -103,6 +105,9 @@ struct FlexiblePlan {
     var appliedAvailable = false
     var wrong = 0
     var notebook = 0
+    /// 到期的拼写词；没有到期时 spellingNew 表示还能引入新的高频答案词
+    var spelling = 0
+    var spellingNew = false
     var profile = BriefProfile()
 
     /// Prefer unfinished work and due reviews, then the least practised skill.
@@ -146,6 +151,13 @@ struct FlexiblePlan {
             }
             if notebook > 0 && activity.today[.notebook, default: 0] == 0 {
                 add(.notebook, alternate ? 23 : 85, "结合原句回忆 \(min(10, notebook)) 个生词。")
+            }
+            if activity.today[.spelling, default: 0] == 0 {
+                if spelling > 0 {
+                    add(.spelling, alternate ? 25 : 88, "\(spelling) 个答案词到期，听音拼写，拼错按错误类型提示。", time: 5)
+                } else if spellingNew {
+                    add(.spelling, 36, "听写 3 个高频答案词，听力填空少丢拼写分。", time: 5)
+                }
             }
         }
         for subject in BriefSubject.allCases where !selected.contains(where: { $0.subject == subject }) {

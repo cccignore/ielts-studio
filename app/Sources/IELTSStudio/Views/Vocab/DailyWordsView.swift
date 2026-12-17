@@ -66,6 +66,7 @@ struct DailyWordsView: View {
     @AppStorage("todayOverride") private var adjustment = Data()
     @AppStorage("dailyWordMinutes") private var defaultMinutes = 6
     @AppStorage("wordAutoSpeak") private var autoSpeak = true
+    @AppStorage(WordScope.key) private var scope = WordScope.frequent
     private enum Practice: String, Identifiable {
         case standard, focus, applied
         var id: String { rawValue }
@@ -88,7 +89,7 @@ struct DailyWordsView: View {
                     stats(info)
                     WordInsightsView(info: info) { practicing = .focus }
                     if !info.day.studied.isEmpty { todayList(info.day) }
-                    Text("词库参考 ECDICT 的 IELTS 标签，含自编场景搭配。采用 FSRS-6 安排间隔，目标记忆保持率为 90%。")
+                    Text("词库参考 ECDICT 的 IELTS 标签，含自编场景搭配。真题高频按本机题库的听力原文和阅读文章统计。采用 FSRS-6 安排间隔，目标记忆保持率为 90%。")
                         .font(.caption).foregroundStyle(.secondary)
                 } else if let issue {
                     ContentUnavailableView {
@@ -98,6 +99,10 @@ struct DailyWordsView: View {
             }.padding(.vertical, 4)
         }
         .onChange(of: "\(app.revision)-\(minutes)-\(examDate)", initial: true) { load() }
+        .onChange(of: scope) {
+            app.updateWordScope()
+            load()
+        }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in load() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in load() }
         .onWordReviewDue(info?.refreshAt) {
@@ -133,6 +138,12 @@ struct DailyWordsView: View {
                     }.buttonStyle(.glass)
                     .popover(isPresented: $editToday) {
                         VStack(alignment: .leading, spacing: 12) {
+                            Picker("词库范围", selection: $scope) {
+                                ForEach(WordScope.allCases) { Text($0.title).tag($0) }
+                            }
+                            Text(scope.detail).font(.callout).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Divider()
                             WordGoalToggle(minutes: $defaultMinutes)
                             ExampleSourcePicker()
                             Text("普通背词生成例句只发送内置词条、释义和搭配。语境实练中，点「提交 AI 批改」才会发送造句和目标词。选择仅本地可停用生成。")
@@ -181,8 +192,11 @@ struct DailyWordsView: View {
 
     private func stats(_ info: RoundDashboard) -> some View {
         let day = info.day
+        let pool = app.study.wordPool ?? WordBank.shared.entries.map(\.word)
+        let learned = pool.reduce(0) { $0 + (day.memory[$1] == nil ? 0 : 1) }
+        let known = info.known > 0 ? "已认识 \(info.known) · " : ""
         return HStack(spacing: Metrics.gap) {
-            metric("今日完成", "新学 \(info.fresh) · 复习 \(info.reviewed)", "已学 \(day.memory.count) / \(WordBank.shared.entries.count) 词")
+            metric("今日完成", "新学 \(info.fresh) · 复习 \(info.reviewed)", "\(known)\(scope.title) 已学 \(learned) / \(pool.count)")
             metric("近 7 天回忆率", day.pace.recall.map { "\(Int(($0 * 100).rounded()))%" } ?? "—",
                    day.pace.reviews > 0 ? "隔日首答 \(day.pace.recalled)/\(day.pace.reviews)" : "隔日复习后统计")
             metric("今日拼写", info.spelling.rate, "独立答对 \(info.spelling.correct)/\(info.spelling.total)")
